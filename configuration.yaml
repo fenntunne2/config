@@ -1,0 +1,46 @@
+homeassistant:
+  allowlist_external_dirs:
+    - '/config/allsky/'
+  packages: !include_dir_named packages    
+
+
+# Loads default set of integrations. Do not remove.
+default_config:
+delete:
+
+# Load frontend themes from the themes folder
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+mqtt: !include mqtt.yaml
+
+shell_command:
+  flush_allsky_files: /bin/sh /config/scripts/cleanup_allsky.sh
+    '
+
+climate:
+  - platform: dual_smart_thermostat
+    unique_id: observatory-thermostat
+    name: test Thermostat
+    heater: switch.observatory_climate_heater
+    cooler: switch.observatory_climate_air_conditioner
+    target_sensor: sensor.observatory_camera_temperature
+    heat_cool_mode: true # <-required
+    initial_hvac_mode: "heat_cool"
+    cold_tolerance: 1
+    hot_tolerance: 1
+    min_temp: 25
+    max_temp: 99
+    min_cycle_duration:
+      minutes: 5
+    target_temp_low: 38
+    target_temp_high: 78
+
+intent_script:
+  TempestVoiceIntent:
+    action:
+      action: script.tempest_voice_report
+

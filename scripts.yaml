@@ -1,0 +1,31 @@
+tempest_voice_report:
+  alias: Tempest Voice Weather Report
+  sequence:
+  - action: weather.get_forecasts
+    data:
+      type: daily
+    target:
+      entity_id: weather.solar_observatory_wx
+    response_variable: cloud_forecast
+  - action: tts.speak
+    target:
+      entity_id: tts.piper
+    data:
+      media_player_entity_id: '{{ conversation_command.device_id if conversation_command
+        is defined else ''media_player.respeaker_satellite_media_player'' }}
+
+        '
+      message: "{% set current = states('weather.solar_observatory_wx') %} {% set
+        temp = state_attr('weather.solar_observatory_wx', 'temperature') %} {% set
+        wind = states('sensor.solar_observatory_wx_wind_speed') %} {% set uv = states('sensor.solar_observatory_wx_uv')
+        %} {% set lightning_dist = states('sensor.solar_observatory_wx_lightning_strike_distance')
+        %}\n{# Grab the first forecast item in the list (today) #} {% set forecast
+        = cloud_forecast['weather.solar_observatory_wx'].forecast[0] %}\nRight now
+        it is {{ current }} and {{ temp }} degrees outside. Wind speeds are currently
+        {{ wind }} kilometers per hour, and the U V index is {{ uv }}.\n{# Check if
+        lightning has been detected nearby recently #} {% if lightning_dist | float(0)
+        > 0 and lightning_dist | float(0) < 40 %}\n  Warning, lightning was recently
+        detected within {{ lightning_dist }} kilometers.\n{% endif %}\nThe Tempest
+        cloud forecast for today calls for {{ forecast.condition }} with a high of
+        {{ forecast.temperature }} and a low of {{ forecast.templow }} degrees.\n"
+  description: ''

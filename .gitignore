@@ -1,0 +1,30 @@
+# Ignore sensitive files
+secrets.yaml
+known_devices.yaml
+ip_bans.yaml
+*.pem
+*.key
+.ssh/
+
+# Ignore databases, logs, and temporary storage
+home-assistant_v2.db*
+*.log
+*.log.*
+.storage/
+.cloud/
+.google.token
+deps/
+tts/
+__pycache__/
+*.fits
+*.png
+*.jpg
+www/
+image/
+custom_components/*
+!custom_components/allsky_receiver
+!allsky/darks/*
+!allsky/timelapse/0.jpg
+!allsky/timelapse/1.jpg
+!allsky/timelapse/2.jpg
+!allsky/timelapse/3.jpg

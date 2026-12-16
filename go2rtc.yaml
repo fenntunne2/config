@@ -1,0 +1,55 @@
+
+#streams:
+  #Office:
+  #  - http:/192.168.1.166:8080
+##    - "ffmpeg:Office#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1"
+#  Cooper:
+#    - http://192.168.1.110:8080
+#    - ffmpeg:Cooper#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1
+#  Nimbus:
+#    - http://192.168.1.46:8080
+#    - ffmpeg:Nimbus#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1
+ # Basement:
+ #   - http://192.168.1.7:8080
+#    - ffmpeg:Basement#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1
+# LivingRoom:
+ #   - http://192.168.1.41:8080
+#    - ffmpeg:LivingRoom#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1
+#  Driveway:
+#    - http://driveway-esp32cam:8080
+#  DiningRoom:
+#    - http://192.168.1.4:8080
+#  Observatory:
+#    - http://192.168.1.155:8080
+#  Gameroom:
+#    - http://192.168.1.76:8080
+# OfficeCam:
+#   - ffmpeg:Office#video=h264
+#   - ffmpeg:Office#video=h264#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1
+#  FrontDoor:
+#    - rtsp://aiberry.local:554/front-door-camera
+#  Garage:
+#    - rtsp://aiberry.local:554/garage-camera
+#  Observatory:
+#   - rtsp://ai.local:554/observatory-camera
+#  GameRoom:
+#    - rtsp://aiberry.local:554/game-room-camera
+
+streams:
+    #      - ffmpeg:Office#video=h264#hardware=vaapi#raw=-avoid_negative_ts make_zero -fflags nobuffer -flags low_delay -strict experimental -fflags +genpts+discardcorrupt -use_wallclock_as_timestamps 1      
+  Office: ffmpeg:http://office-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+  Basement: ffmpeg:http://basement-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+  LivingRoom: ffmpeg:http://living-room-esp32cam.local:8080#video=h264#hardware             # <- use hardware acceleration to create an h264 stream usable for other components.
+  Driveway: ffmpeg:http://driveway-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+  DiningRoom: ffmpeg:http://diningroom-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+  GameRoom: ffmpeg:http://game-room-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+  Observatory: ffmpeg:http://observatory-esp32cam.local:8080#video=h264#hardware              # <- use hardware acceleration to create an h264 stream usable for other components.
+  Nimbus: ffmpeg:http://nimbus-esp32cam.local:8080  # <- use hardware acceleration to create an h264 stream usable for other components.
+  Cooper: ffmpeg:http://cooper-esp32cam.local:8080#video=h264#hardware   # <- use hardware acceleration to create an h264 stream usable for other components.
+
+
+#streams:
+  AllskyTimelapse: >-
+   ffmpeg:http://localhost#input=-re -stream_loop -1 -f image2 -framerate 4 -pattern_type glob -export_path_metadata 1 -i /config/allsky/timelapse/*.jpg -vf "drawtext=text='%{metadata\:lavf.image2dec.source_basename}':x=10:y=10:fontsize=24:fontcolor=white"#video=h264
+#  AllskyTimelapse: >-
+#    exec:sh -c '[ -f /config/allsky/loop_marker.jpg ] || ffmpeg -f lavfi -i color=c=black:s=1920x1080:d=1 -frames:v 1 /config/allsky/loop_marker.jpg; mkdir -p /tmp/allsky24h && rm -f /tmp/allsky24h/*.jpg && for i in 1 2 3 4; do ln -sf /config/allsky/loop_marker.jpg /tmp/allsky24h/0000_$i.jpg; done && find /config/allsky/timelapse -maxdepth 1 -name "*.jpg" -mtime -1 -exec ln -sf {} /tmp/allsky24h/ \; && ffmpeg -re -f image2 -framerate 4 -pattern_type glob -export_path_metadata 1 -i "/tmp/allsky24h/*.jpg" -vf "drawtext=text=%{metadata\:lavf.image2dec.source_basename}:x=10:y=10:fontsize=24:fontcolor=white" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f rtsp {output}'

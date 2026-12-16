@@ -1,0 +1,50 @@
+- id: '1793720065731'
+  name: TurnOnTheDisplay
+  entities:
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_3:
+      supported_color_modes:
+      - onoff
+      color_mode: onoff
+      friendly_name: Display Cabinet
+      supported_features: 0
+      state: 'on'
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_2:
+      supported_color_modes:
+      - onoff
+      color_mode: onoff
+      friendly_name: Lego Display
+      supported_features: 0
+      state: 'on'
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_1:
+      supported_color_modes:
+      - onoff
+      color_mode: onoff
+      friendly_name: Lower Cabinet
+      supported_features: 0
+      state: 'on'
+  metadata: {}
+- id: '1794544672330'
+  name: TurnOffTheDisplay
+  entities:
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_3:
+      supported_color_modes:
+      - onoff
+      color_mode:
+      friendly_name: Display Cabinet
+      supported_features: 0
+      state: 'off'
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_2:
+      supported_color_modes:
+      - onoff
+      color_mode:
+      friendly_name: Lego Display
+      supported_features: 0
+      state: 'off'
+    light.old_room_kmc_smart_tap_1_kmc01_outlet_1:
+      supported_color_modes:
+      - onoff
+      color_mode:
+      friendly_name: Lower Cabinet
+      supported_features: 0
+      state: 'off'
+  metadata: {}

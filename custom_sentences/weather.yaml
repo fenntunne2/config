@@ -1,0 +1,8 @@
+language: "en"
+intents:
+  TempestVoiceIntent:
+    data:
+      - sentences:
+          - "what is the tempest cloud forecast"
+          - "give me the tempest weather report"
+          - "how is the weather outside"

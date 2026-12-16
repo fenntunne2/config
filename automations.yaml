@@ -1,0 +1,160 @@
+- id: '1792110472088'
+  alias: 'Allsky: MQTT Raw'
+  description: ''
+  triggers:
+  - trigger: mqtt
+    encoding: ''
+    topic: allsky/image/raw/#
+  actions:
+  - action: shell_command.create_mqtt_image_directory
+    data:
+      folder_name: '{{ trigger.topic }}'
+    enabled: false
+  - action: image.snapshot
+    data:
+      filename: allsky/{{ trigger.topic.split('/')[-3:] | join('/') }}.jpg
+    enabled: true
+    target:
+      entity_id: image.allsky_raw_feed
+  mode: parallel
+  max: 10
+- id: '1794240542593'
+  alias: GameroomPresence
+  description: ''
+  use_blueprint:
+    path: homeassistant/motion_light.yaml
+    input:
+      motion_entity: binary_sensor.gameroom_presence_presence
+      light_target:
+        entity_id: light.shellyplus010v_e86beae4e840
+      no_motion_wait: 0
+- id: '1796320537447'
+  alias: Flush Allsky directory of Files Older Than 48 Hours
+  description: Cleansup Folder and data
+  triggers:
+  - trigger: time_pattern
+    hours: /1
+  actions:
+  - action: delete.files_in_folder
+    data:
+      folder: /config/allsky/day
+      time: 172800
+      scan_subfolders: true
+      remove_subfolders: true
+  - action: delete.files_in_folder
+    data:
+      folder: /config/allsky/night
+      time: 172800
+      scan_subfolders: true
+      remove_subfolders: true
+  - action: delete.files_in_folder
+    data:
+      folder: /config/allsky/timelapse
+      time: 86400
+      mode: single
+      except_files:
+      - 0.jpg
+      - 1.jpg
+      - 2.jpg
+      - 3.jpg
+- id: '1796330779725'
+  alias: AllSky - Auto Toggle Astro Mode at Astronomical Twilight
+  description: ''
+  triggers:
+  - entity_id: sun.sun
+    attribute: elevation
+    below: -18
+    id: 'on'
+    trigger: numeric_state
+  - entity_id: sun.sun
+    attribute: elevation
+    above: -18
+    id: 'off'
+    trigger: numeric_state
+  conditions: []
+  actions:
+  - target:
+      entity_id: input_boolean.allsky_astro_mode
+    action: input_boolean.turn_{{ trigger.id }}
+  mode: single
+- id: '1796330963810'
+  alias: AllSky - Publish Mode and Exposure Tier
+  description: ''
+  triggers:
+  - entity_id: input_boolean.allsky_astro_mode
+    trigger: state
+  - entity_id: input_select.allsky_night_tier
+    trigger: state
+  - entity_id: input_select.allsky_day_tier
+    trigger: state
+  conditions:
+  - condition: template
+    value_template: "{{ trigger.from_state is not none and trigger.to_state is not
+      none\n   and trigger.from_state.state not in ['unknown', 'unavailable']\n   and
+      trigger.to_state.state not in ['unknown', 'unavailable'] }}"
+  actions:
+  - data:
+      topic: allsky/astromode
+      retain: true
+      payload: "{% if is_state('input_boolean.allsky_astro_mode', 'on') %}\n  {{ 'ON:'
+        ~ states('input_select.allsky_night_tier')[0] }}\n{% else %}\n  {{ 'OFF:'
+        ~ states('input_select.allsky_day_tier')[0] }}\n{% endif %}"
+    action: mqtt.publish
+  mode: restart
+- id: '1796331001492'
+  alias: AllSky - Set Day Exposure Tier from Tempest Lux
+  description: ''
+  triggers:
+  - minutes: /1
+    trigger: time_pattern
+  conditions:
+  - condition: state
+    entity_id: input_boolean.allsky_astro_mode
+    state: 'off'
+  - condition: state
+    entity_id: input_boolean.allsky_auto_day_tier
+    state: 'on'
+  - condition: template
+    value_template: '{% set interval = states(''input_number.allsky_lux_check_interval'')
+      | int(5) %} {{ (now().minute % interval) == 0 }}'
+  - condition: template
+    value_template: '{{ states(''sensor.tempest_illuminance_5m_mean'') | is_number
+      }}'
+  actions:
+  - variables:
+      lux: '{{ states(''sensor.tempest_illuminance_5m_mean'') | float }}'
+      target_option: "{% if lux > 65000 %}\n  1 - Direct Sun / Snow Glare (AEC 2)\n{%
+        elif lux > 20000 %}\n  2 - Clear Sky (AEC 6)\n{% elif lux > 5000 %}\n  3 -
+        Partly Cloudy (AEC 15)\n{% elif lux > 800 %}\n  4 - Overcast (AEC 40)\n{%
+        else %}\n  5 - Heavy Overcast / Dusk (AEC 120)\n{% endif %}"
+  - if:
+    - condition: template
+      value_template: '{{ states(''input_select.allsky_day_tier'') != target_option
+        }}'
+    then:
+    - target:
+        entity_id: input_select.allsky_day_tier
+      data:
+        option: '{{ target_option }}'
+      action: input_select.select_option
+  mode: single
+- id: '1796331745005'
+  alias: Make sure observatory camera is on
+  description: ''
+  triggers:
+  - trigger: time_pattern
+    hours: /1
+  conditions:
+  - condition: switch.is_off
+    target:
+      entity_id: switch.observatorypowertap_relay_3
+    options:
+      behavior: any
+      for: 00:00:00
+  actions:
+  - action: switch.turn_on
+    metadata: {}
+    target:
+      device_id: 9062a97d110d4a63da29a42eacca94f2
+    data: {}
+  mode: single

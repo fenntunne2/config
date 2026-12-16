@@ -1,0 +1,63 @@
+# image:
+#   - name: 'allsky preview'
+#     unique_id: 'allsky_feed'
+#     image_topic: 'allsky/preview'
+
+# switch:
+#   - name: "Allow Deep Sleep"
+#     unique_id: 'allow deep sleep id'
+#     state_topic: "allsky/allow_deep_sleep"
+#     command_topic: "allsky/allow_deep_sleep"
+#     payload_on: "ON"
+#     payload_off: "OFF"
+#     state_on: "ON"
+#     state_off: "OFF"
+#     retain: true
+#     optimistic: true
+#     qos: 1
+    
+#   - name: "Astrophotography Mode"
+#     unique_id: 'Astrophotography mode id'
+#     command_topic: "allsky/astromode"
+#     state_topic: "allsky/astromode"
+#     payload_on: "ON"
+#     payload_off: "OFF"
+#     state_on: "ON"
+#     state_off: "OFF"
+#     retain: true
+#     optimistic: true
+#     qos: 1
+
+# number:
+#   - name: "Allsky Sleep Duration"
+#     unique_id: "allsky Sleep_duration_id"
+#     state_topic: "allsky/sleep_duration"
+#     command_topic: "allsky/sleep_duration"
+#     min: 0
+#     max: 300
+#     step: 30
+#     unit_of_measurement: "sec"
+#     mode: slider
+#     retain: true
+#     qos: 1
+# sensor:
+#   - name: "Allsky Battery Voltage"
+#     state_topic: "allsky/voltage"
+#     unit_of_measurement: "V"
+#     device_class: "voltage"
+#     state_class: "measurement"
+
+#   - name: "Allsky Last Session Time"
+#     unique_id: "allsky_last_session"
+#     state_topic: "allsky/session"
+#     device_class: "timestamp"
+#     value_template: "{{ as_datetime(value) }}"
+
+#     json_attributes_topic: "allsky/last_session"
+#     json_attributes_template: >
+#       {{
+#         {
+#           "unix_timestamp": value | int,
+#           "local_time": as_local(as_datetime(value)).strftime('%Y-%m-%d %H:%M:%S %Z')
+#         } | tojson
+#       }}
