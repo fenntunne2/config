@@ -277,7 +277,7 @@ ota:
 
 captive_portal:
 
-#api:
+api:
   
 logger:
   level: DEBUG
@@ -467,14 +467,14 @@ mqtt:
 switch:
   - platform: gpio
     name: fan switch
-    pin: GPIO02
+    pin: GPIO2
     id: fan_switch
     restore_mode: ALWAYS_ON
    # internal: true
     
   - platform: gpio
     name: voltage divider switch
-    pin: GPIO04
+    pin: GPIO4
     id: volt_switch
     restore_mode: ALWAYS_ON
     #internal: true
