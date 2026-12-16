@@ -218,7 +218,8 @@ ota:
 
 captive_portal:
 
-#api:
+#
+api:
   
 logger:
   level: DEBUG
