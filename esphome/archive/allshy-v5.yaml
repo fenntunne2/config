@@ -1,0 +1,615 @@
+substitutions:
+  name: allshy-v5
+  friendly_name: allshy_v5
+  mqtt_image_raw_topic: '${name}/image/raw'
+  mqtt_astromode_topic: '${name}/astromode'
+  mqtt_sleep_duration_topic: '${name}/sleep_duration'
+  mqtt_adc_state_topic: '${name}/voltage' 
+  nBootFrames: '2'
+
+globals:
+  - id: publishing
+    type: bool
+    initial_value: 'false'
+  - id: counter
+    type: int
+    initial_value: '0'
+  - id: session_id
+    type: int64_t
+    initial_value: '0'
+    restore_value: true
+  - id: astromode
+    type: int
+    initial_value: '0'
+  - id: frames2capture
+    type: int
+    initial_value: '-1'
+  - id: bootFrames
+    type: int
+    initial_value: ${nBootFrames}
+  - id: allowDeepSleep
+    type: bool
+    initial_value: 'false'
+    restore_value: true
+  - id: disableCapture
+    type: bool
+    initial_value: 'false'
+  - id: sleepDuration
+    type: uint
+    initial_value: '0'
+
+preferences:
+    id: flash_id
+    
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            uint8_t ctrl2 = 0;
+            // Read Control_2 (register 0x01)
+            if (id(pcf8523_rtc).read_byte(0x01, &ctrl2)) {
+              // Clear interrupt flags: WTAF (bit 7), CTAF (bit 6), CTBF (bit 5), AF (bit 3)
+              // Keep interrupt enable bits intact (bits 2, 1, 0)
+              ctrl2 &= 0x07; 
+              id(pcf8523_rtc).write_byte(0x01, ctrl2);
+              ESP_LOGI("pcf8523", "Cleared latched interrupt flags (Control_2 = 0x%02X)", ctrl2);
+            }           
+#      - lambda: |-
+#          id(pcf8523_rtc).write_byte(0x10, 0x02); // 1 Hz clock
+##          id(pcf8523_rtc).write_byte(0x11, 5);    // 5 seconds (change to 60 for 1 min)
+#         id(pcf8523_rtc).write_byte(0x0F, 0xBA); // Pulsed SQW (TAM=1), CLKOUT disabled
+#         id(pcf8523_rtc).write_byte(0x01, 0x02); // Enable Timer A interrupt & clear flag
+
+    - priority: 100
+      then:
+        - if:
+            condition:
+              lambda: 'return id(allowDeepSleep);'
+            then:
+              - deep_sleep.prevent: deep_sleep_component
+              - logger.log: 'Deep sleep blocked on boot by switch configuration.'
+        - switch.turn_on: fan_switch
+        - switch.turn_on: volt_switch
+        - script.execute: wakeup_camera_completely
+        - logger.log: "switches woken"
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Speeds up reconnection if the connection drops
+  #fast_connect: true
+
+  # Optional: Assign a static IP to keep the network stream reliable
+  #manual_ip:
+  #  static_ip: 192.168.1.19
+  #  gateway: 192.168.1.1
+  #  subnet: 255.255.255.0
+
+  # Fallback hotspot if your main Wi-Fi network goes down
+  ap:
+    ssid: '${name} Fallback'
+    password: !secret wifi_password
+
+ota:
+  platform: esphome
+  password: !secret wifi_password
+
+captive_portal:
+
+#api:
+  
+logger:
+  level: DEBUG
+#  logs:
+#    mqtt: NONE
+#    mqtt.componenet: NONE
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/fenntunne2/esphome-pcf8523
+    components: [pcf8523]
+
+time:
+  - platform: pcf8523
+    id: rtc_timer
+    i2c_id: pcf8523_i2c
+    address: 0x68
+#    update_interval: 15min
+  
+  - platform: sntp
+    id: sntp_time
+    timezone: ""
+    on_time_sync:
+      then:
+      -  pcf8523.write_time:
+           id: rtc_timer   
+      - logger.log:
+          format: 'Updating RTC'
+          level: WARN
+         
+deep_sleep:
+  id: deep_sleep_component
+#  sleep_duration: 30s # Fallback duration
+
+i2c:
+  # External bus for your PCF8523 RTC module
+  - id: pcf8523_i2c
+    sda: GPIO5
+    scl: GPIO6
+    scan: true
+  #  frequency: 100kHz
+
+  # Camera sensor configuration (SCCB)
+  - id: camera_i2c
+    sda: GPIO40
+    scl: GPIO39
+    scan: true
+    
+# Add this generic I2C device wrapper for the PCF8523
+i2c_device:
+  - id: pcf8523_rtc
+    i2c_id: pcf8523_i2c
+    address: 0x68
+    
+esp32_camera:
+  name: 'ov5640 camera'
+  id: 'ov5640'
+  external_clock:
+    pin: GPIO10
+    frequency: 8Mhz
+  i2c_id: camera_i2c
+  data_pins:
+    - GPIO15
+    - GPIO17
+    - GPIO18
+    - GPIO16
+    - GPIO14
+    - GPIO12
+    - GPIO11
+    - GPIO48
+  vsync_pin: GPIO38
+  href_pin: GPIO47
+  pixel_clock_pin: GPIO13
+  on_stream_start:
+    then:
+      - delay: 300ms
+  
+  # Astrophotography Settings
+  # QSXGA
+  #resolution: 2560x1920 # QSXGA Lock to full 5MP sensor size for max light detail
+  #resolution: 1920X1080 # FHD
+  #resolution: 2048X1536 # QXDA
+  #resolution: 1600X1200 : UXGA
+  resolution: 1920X1080
+  
+  jpeg_quality: 12 # High quality/low compression to preserve faint star details
+  max_framerate: 1fps
+  idle_framerate: 0.1fps # Force slow frame cycling to preserve processing memory
+  frame_buffer_count: 1
+  frame_buffer_location: PSRAM
+  on_image:
+    then:
+      - logger.log: 'got a Frame'
+      - lambda: |-
+
+          if( id( bootFrames) > 0)
+          {
+            id( bootFrames)--;
+            ESP_LOGI( "ON_IMAGE", "...Frame skipped");
+            return;
+          }
+
+          // Check if the MQTT broker is actually connected
+          // and we are not in middle of publishing a frame already
+          // and we haven't reached our frame limit
+          if ( id(astromode) != 0 &&  id(my_mqtt).is_connected() && id(publishing) == false && id( frames2capture) > 0 && id( counter) < id( frames2capture))
+          {
+            id( publishing) = true;
+            id( counter) ++;
+            id( publishing) = true;
+            uint8_t* payload_bytes = image.data;
+            size_t payload_size = image.length;
+
+            // build the topic
+            std::string topic = str_sprintf("%s/%s/%" PRId64 "/%0d", 
+              "${mqtt_image_raw_topic}",
+              id(astromode) == 1 ? "night" : "day",
+              id(session_id),
+              id(counter));
+            
+            // Use id(my_mqtt) to target your defined component instance
+            id(my_mqtt).publish(
+              topic, 
+              std::string(reinterpret_cast<const char*>(payload_bytes), payload_size),
+              0, 
+              false);
+              
+            ESP_LOGI( "ON_IMAGE", "Frame snt via MQTT to topic %s", topic.c_str());
+            id( publishing) = false;
+
+          }
+      - delay: 200ms
+      - lambda: |-        
+          if( id(frames2capture) > 0 && id(counter) >= id(frames2capture))
+          {
+            id(enter_sleep).execute();
+          }
+mqtt:
+  id: my_mqtt
+  idf_send_async: true
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  will_message:  
+  birth_message:
+    
+  # Global listeners for incoming command strings
+  on_message:
+    - topic: ${mqtt_astromode_topic}
+      payload: 'ON'
+      then:
+        - logger.log:
+            format: 'Astromode is ON: %s'
+            args: [ 'x.c_str()']
+            level: ERROR
+        - globals.set:
+            id: bootFrames
+            value: ${nBootFrames}; // This causes reset so new mode doesn't bleed to old mode
+        - lambda: |-
+            if( id( astromode) != 1) // turn it on
+            {
+              id( counter) = 0;
+              id( astromode) = 1;
+              if( id(rtc_timer).now().is_valid())
+              {
+                id( session_id) = id(rtc_timer).now().timestamp;
+              }
+              else
+              {
+                id(session_id)++;
+              }
+              sensor_t * s = esp_camera_sensor_get();
+              if ( s != nullptr) 
+              {
+                s->set_exposure_ctrl(s, 0);  // 0 = Disable Auto Exposure (AEC)
+                s->set_aec2(s, 0);           // 0 = Disable secondary AE logic
+                s->set_aec_value(s, 1200);   // Set shutter open time to absolute maximum (0-1200)
+
+                // 2. Gain Subsystem (Force manual sensor gain amplification)
+                s->set_gain_ctrl(s, 0);      // 0 = Disable Auto Gain Control (AGC)
+                s->set_agc_gain(s, 24);      // Set raw hardware gain to max limits (0 to 30)
+
+                // 3. White Balance & Processing Matrices (Lock color channels)
+                s->set_wb_mode(s, 1);        // 1 = Hardcode to 'Sunny' spectrum lock (0 to 4)
+
+                // 4. Astro Noise Reductions & Lens Optimizations
+                s->set_bpc(s, 1);            // 1 = Enable Black Pixel Cancellation (hot-pixel wipe)
+                s->set_wpc(s, 1);            // 1 = Enable White Pixel Cancellation
+                s->set_raw_gma(s, 0);        // 0 = Disable aggressive gamma digital curves
+                s->set_lenc(s, 0);           // 0 = Disable Lens Correction (kills artificial halo ring artifacts)
+
+                id( frames2capture) = 10;            
+                
+                ESP_LOGI("custom_camera", "Astrophotography hardware registers successfully locked.");
+              } 
+              else
+              {
+                ESP_LOGE("custom_camera", "Critical Error: Camera sensor pointer unavailable.");
+              }
+            }
+
+    - topic: ${mqtt_astromode_topic}
+      payload: 'OFF'
+      then:
+        - logger.log:
+            format: 'Astromode OFF'
+            level: DEBUG
+        - globals.set:
+            id: bootFrames
+            value: ${nBootFrames};         
+        - lambda: |-
+            if( id( astromode) != -1) // turn it on
+            {
+              id( counter) = 0;
+              id( astromode) = -1;
+              if( id(rtc_timer).now().is_valid())
+              {
+                id( session_id) = id(rtc_timer).now().timestamp;
+              }
+              else
+              {
+                id(session_id)++;
+              }
+              sensor_t * s = esp_camera_sensor_get();
+              if ( s != nullptr) 
+              {                
+                s->set_exposure_ctrl(s, 1);
+                s->set_aec2(s, 1);           // 0 = Disable secondary AE logic
+                //s->set_aec_value(s, 50);
+
+                // 2. Gain Subsystem (Force manual sensor gain amplification)
+                s->set_gain_ctrl(s, 0);      // 0 = Disable Auto Gain Control (AGC)
+                s->set_agc_gain(s, 0);      // Set raw hardware gain to max limits (0 to 30)
+
+                // 3. White Balance & Processing Matrices (Lock color channels)
+                s->set_wb_mode(s, 1);        // 1 = Hardcode to 'Sunny' spectrum lock (0 to 4)
+
+                // 4. Astro Noise Reductions & Lens Optimizations
+                s->set_bpc(s, 1);            // 1 = Enable Black Pixel Cancellation (hot-pixel wipe)
+                s->set_wpc(s, 1);            // 1 = Enable White Pixel Cancellation
+                s->set_raw_gma(s, 0);        // 0 = Disable aggressive gamma digital curves
+                s->set_lenc(s, 0);           // 0 = Disable Lens Correction (kills artificial halo ring artifacts)
+
+                id( frames2capture) = 1;            
+
+              } 
+              else
+              {
+                ESP_LOGE("custom_camera", "Critical Error: Camera sensor pointer unavailable.");
+              }
+            }
+
+    - topic: '${mqtt_sleep_duration_topic}'
+      then:
+        - lambda: |-
+            int sec = atoi(x.c_str()); 
+            ESP_LOGI( "Sleep", "SLeep duratoion set to %d seconds", sec);
+            if( sec == 0)
+              id( allowDeepSleep) = false;
+            else
+            {
+              id(sleepDuration) = sec;
+              // id(deep_sleep_component).set_sleep_duration( sec * 1000); 
+              id( allowDeepSleep) = true;                          
+            } 
+          
+# MQTT Switch to toggle camera profiles remo
+switch:
+  - platform: gpio
+    name: fan switch
+    pin: GPIO02
+    id: fan_switch
+    restore_mode: ALWAYS_ON
+   # internal: true
+    
+  - platform: gpio
+    name: voltage divider switch
+    pin: GPIO04
+    id: volt_switch
+    restore_mode: ALWAYS_ON
+    #internal: true
+            
+sensor:
+  - platform: adc
+    pin: GPIO03
+    id: raw_battery_voltage
+    name: 'Battery Voltage'
+    update_interval: 1s
+    attenuation: 12db  
+    unit_of_measurement: 'V'
+    device_class: 'voltage'
+    state_class: 'measurement'
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2
+    state_topic: '${mqtt_adc_state_topic}'
+        
+button:
+  - platform: template
+    name: 'Trigger Deep Sleep'
+    icon: 'mdi:sleep'
+    on_press:
+      then:
+        - logger.log: 'Entering deep sleep...'
+        - globals.set:
+            id: allowDeepSleep
+            value: 'true'
+        - script.execute: enter_sleep
+          
+script:  
+  - id: enter_sleep
+    mode: queued
+    then:
+      - logger.log: 
+          format: "Checking deep sleep constraints...%d"
+          args: 'id(allowDeepSleep)'
+      - if:
+          condition:
+            lambda: 'return id(allowDeepSleep);'
+          then:
+            - logger.log: "No constraints found. Entering deep sleep now..."
+
+            - script.execute: shutdown_camera_completely
+            - switch.turn_off: volt_switch  
+            - switch.turn_off: fan_switch
+            - component.update: flash_id
+
+            # - lambda: |-
+            #     uint sleep_seconds = id( sleepDuration);
+                
+            #     // 1. Stop Timer A first while configuring (TAC[1:0] = 00 in 0x0F, CLKOUT High-Z)
+            #     id(pcf8523_rtc).write_byte(0x0F, 0x38);
+
+            #     // 2. Clear any leftover Timer A interrupt flag (Control_2 = 0x01)
+            #     id(pcf8523_rtc).write_byte(0x01, 0x00);
+
+            #     // 3. Pick optimal clock source & count (max 255 ticks per range)
+            #     uint8_t freq_bits = 0x02; // Default: 1 Hz (seconds)
+            #     uint count = 60;
+
+            #     if (sleep_seconds <= 255) {
+            #       freq_bits = 0x02; // 1 Hz (1 to 255 seconds -> 15.625 ms pulse)
+            #       count = (sleep_seconds < 1) ? 1 : sleep_seconds;
+            #     } else if (sleep_seconds <= 15300) {
+            #       freq_bits = 0x03; // 1/60 Hz (1 to 255 minutes -> 62.5 ms pulse)
+            #       count = (sleep_seconds + 30) / 60;
+            #     } else {
+            #       freq_bits = 0x04; // 1/3600 Hz (1 to 255 hours -> 62.5 ms pulse)
+            #       count = (sleep_seconds + 1800) / 3600;
+            #       if (count > 255) count = 255;
+            #     }
+
+            #     // 4. Set Timer A source clock frequency in Tmr_A_freq_ctrl (0x10)
+            #     id(pcf8523_rtc).write_byte(0x10, freq_bits);
+
+            #     // 5. Write countdown value to Tmr_A_reg (0x11)
+            #     id(pcf8523_rtc).write_byte(0x11, count);
+
+            #     // 6. Enable Timer A Interrupt (CTAIE = bit 1 in Control_2 0x01)
+            #     id(pcf8523_rtc).write_byte(0x01, 0x02);
+
+            #     // 7. Start Timer A in Countdown mode (TAC=01) + Pulsed Interrupt (TI_TP=1) + CLKOUT High-Z (0x3A)
+            #     id(pcf8523_rtc).write_byte(0x0F, 0x3A);
+
+            - lambda: |-
+               // 1. Ensure Oscillator is running (Control_1, reg 0x00 -> clear STOP bit 5)
+                uint8_t ctrl1 = 0;
+                id(pcf8523_rtc).read_byte(0x00, &ctrl1);
+                ctrl1 &= ~(1 << 5);
+                id(pcf8523_rtc).write_byte(0x00, ctrl1);
+
+               // 2. Configure Tmr_CLKOUT_ctrl (reg 0x0F):
+               // Bit 7 (TAM) = 0, Bit 6 (TBM) = 1 (pulsed mode for Timer B)
+               // Bits 5:3 (COF) = 111 (0x38 -> CLKOUT disabled / High-Z)
+               // Bits 2:1 (TAC) = 00 (Timer A off), Bit 0 (TBC) = 0 (keep Timer B off while setting)
+                uint8_t tmr_clkout = 0x40 | 0x38; // 0x78
+                id(pcf8523_rtc).write_byte(0x0F, tmr_clkout);
+
+               // 3. Configure Timer B clock source & pulse width (Tmr_B_freq_ctrl, reg 0x12):
+               // Bits 6:4 (TBW) = 111 (218.75 ms low pulse width - plenty long for Waveshare KEY!)
+               // Bits 2:0 (TBQ) = 011 (1/60 Hz = 1 tick per minute; use 010 for 1 Hz = 1 tick per second)
+                uint sleep_seconds = id( sleepDuration);
+                uint8_t freq_bits = 0x02; // Default: 1 Hz (seconds)
+                uint count = 60;
+
+                if (sleep_seconds <= 255) 
+                {
+                  freq_bits = 0x02; // 1 Hz (1 to 255 seconds -> 15.625 ms pulse)
+                  count = (sleep_seconds < 1) ? 1 : sleep_seconds;
+                  ESP_LOGI( "pcf8526", "Freq (%x) set to %d seconds", freq_bits, count);
+                } 
+                else if (sleep_seconds <= 15300) 
+                {
+                  freq_bits = 0x03; // 1/60 Hz (1 to 255 minutes -> 62.5 ms pulse)
+                  count = (sleep_seconds + 30) / 60;
+                   ESP_LOGI( "pcf8526", "Freq (%x) set to %d minutes", freq_bits, count);
+                } 
+                else 
+                {
+                  freq_bits = 0x04; // 1/3600 Hz (1 to 255 hours -> 62.5 ms pulse)
+                  count = (sleep_seconds + 1800) / 3600;
+                  if (count > 255) count = 255;
+                  ESP_LOGI( "pcf8526", "Freq (%x) set to %d hours", freq_bits, count);
+                }
+
+                uint8_t tmr_b_freq = (0x07 << 4) | freq_bits; // 0x73 (218.75ms pulse, 1-minute ticks)
+                id(pcf8523_rtc).write_byte(0x12, tmr_b_freq);
+
+                // 4. Set Timer B duration (Tmr_B_reg, reg 0x13):
+                id(pcf8523_rtc).write_byte(0x13, count);
+
+                // 5. Clear all flags & enable Timer B Interrupt (Control_2, reg 0x01):
+                // Bit 0 (CTBIE) = 1, all flag bits (7, 6, 5, 3) = 0
+                id(pcf8523_rtc).write_byte(0x01, 0x01);
+
+                // 6. Start Timer B by setting Bit 0 (TBC = 1) in Tmr_CLKOUT_ctrl (reg 0x0F)
+                id(pcf8523_rtc).write_byte(0x0F, tmr_clkout | 0x01);
+                
+            - delay: 200ms
+
+            - deep_sleep.enter:
+                id: deep_sleep_component
+#                sleep_duration: !lambda |-
+#                  // 1. Get current epoch timestamp
+#                  uint32_t now_ts = id(sntp_time).now().timestamp;
+#                  uint32_t interval =  id( sleepDuration);
+            
+#                  // 2. Find how many seconds have passed since the last clean interval block
+#                  uint32_t seconds_past_last_interval = now_ts % interval;
+            
+#                  // 3. Calculate remaining seconds until the NEXT clean interval block
+#                  uint32_t time_to_sleep = interval - seconds_past_last_interval;
+            
+#                  // Safety margin: If the next target is too close (e.g. under 15 seconds)
+#                  // due to execution delays, skip to the following interval block to prevent boot-loops
+#                  if (time_to_sleep < 15) {
+#                     time_to_sleep += interval;
+#                  }
+            
+#                  ESP_LOGE("main", "Current Time: %u, Next Sync Target in: %u seconds", now_ts, time_to_sleep);
+#                  return time_to_sleep * 1000; // Convert to milliseconds
+
+# Scripts to execute the deep low-power shutdown & wakeup logic
+  - id: shutdown_camera_completely
+    mode: restart
+    then:
+      - lambda: |-
+          // 1. Force the OV5640 into software standby register mode to drop current
+          sensor_t * s = esp_camera_sensor_get(); //
+          if (s != nullptr) {
+            s->set_reg(s, 0x3008, 0x40, 0x40); // Write 0x40 to mask standby bits
+            ESP_LOGI("camera_pwr", "OV5640 Sensor set to internal Standby.");
+          }
+          
+          // 2. Shut off the peripheral LEDC timer driving the XCLK line (GPIO10)
+          // ESPHome initializes xclk on LEDC low speed mode channel 0.
+          #include "driver/ledc.h"
+          ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+          ESP_LOGI("camera_pwr", "Hardware XCLK signal stopped. Subsystem fully disabled.");
+
+  - id: wakeup_camera_completely
+    mode: restart
+    then:
+      - lambda: |-
+          // 1. Re-initialize the LEDC timer for XCLK (GPIO10, 20MHz)
+          #include "driver/ledc.h"
+          ledc_timer_config_t ledc_timer = {
+              .speed_mode       = LEDC_LOW_SPEED_MODE,
+              .duty_resolution  = LEDC_TIMER_1_BIT,
+              .timer_num        = LEDC_TIMER_0,
+              .freq_hz          = 8000000, // 8MHz clock
+              .clk_cfg          = LEDC_AUTO_CLK
+          };
+          ledc_timer_config(&ledc_timer);
+
+          ledc_channel_config_t ledc_channel = {
+              .gpio_num       = 10, // XCLK Pin
+              .speed_mode     = LEDC_LOW_SPEED_MODE,
+              .channel        = LEDC_CHANNEL_0,
+              .intr_type      = LEDC_INTR_DISABLE,
+              .timer_sel      = LEDC_TIMER_0,
+              .duty           = 1,
+              .hpoint         = 0
+          };
+          ledc_channel_config(&ledc_channel);
+          ESP_LOGI("camera_pwr", "Hardware XCLK signal restored.");
+
+          // 2. Clear the standby register on the camera chip matrix
+          sensor_t * s = esp_camera_sensor_get(); //
+          if (s != nullptr) {
+            s->set_reg(s, 0x3008, 0x40, 0x00); // Clear standby bit
+            ESP_LOGI("camera_pwr", "OV5640 sensor processing pipeline active.");
+          }
+      
+      # Important: Give the OV5640 AEC/AGC sensor auto-exposure loops time to warm back up
+      - delay: 300ms 
+              
+#interval:
+#  - interval: 1s
+#    then:
+#      - script.execute: get_adc_voltage

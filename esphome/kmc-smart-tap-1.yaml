@@ -1,0 +1,9 @@
+substitutions:
+  name: kmc01
+  friendly_name: kmc smart tap 1
+packages:
+  wifi_net: !include common/wifi.yaml
+  kmc_plug: !include common/kmc_plug.yaml
+
+logger:
+api:

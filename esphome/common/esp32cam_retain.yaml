@@ -1,0 +1,306 @@
+substitutions:
+  name: office_esp32cam
+  friendly_name: Office Camera
+
+psram:
+logger:
+api:
+ota:
+  - platform: esphome  
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+  # Handle both hardware restoration and HA UI updates safely here
+  on_boot:
+    priority: -100 
+    then:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          if (s != nullptr) {
+            // 1. Restore Resolution
+            if (id(global_res) == 0) { s->set_framesize(s, FRAMESIZE_UXGA); id(camera_res_select).publish_state("UXGA (1600x1200)"); }
+            else if (id(global_res) == 1) { s->set_framesize(s, FRAMESIZE_SXGA); id(camera_res_select).publish_state("SXGA (1280x1024)"); }
+            else if (id(global_res) == 2) { s->set_framesize(s, FRAMESIZE_XGA); id(camera_res_select).publish_state("XGA (1024x768)"); }
+            else if (id(global_res) == 3) { s->set_framesize(s, FRAMESIZE_SVGA); id(camera_res_select).publish_state("SVGA (800x600)"); }
+            else if (id(global_res) == 4) { s->set_framesize(s, FRAMESIZE_VGA); id(camera_res_select).publish_state("VGA (640x480)"); }
+            else if (id(global_res) == 5) { s->set_framesize(s, FRAMESIZE_CIF); id(camera_res_select).publish_state("CIF (400x296)"); }
+            else if (id(global_res) == 6) { s->set_framesize(s, FRAMESIZE_QVGA); id(camera_res_select).publish_state("QVGA (320x240)"); }
+
+            // 2. Restore White Balance
+            if (id(global_wb) == 0) { s->set_whitebal(s, 1); s->set_wb_mode(s, 0); id(camera_wb_select).publish_state("Auto"); }
+            else {
+              s->set_whitebal(s, 1);
+              if (id(global_wb) == 1) { s->set_wb_mode(s, 1); id(camera_wb_select).publish_state("Sunny"); }
+              else if (id(global_wb) == 2) { s->set_wb_mode(s, 2); id(camera_wb_select).publish_state("Cloudy"); }
+              else if (id(global_wb) == 3) { s->set_wb_mode(s, 3); id(camera_wb_select).publish_state("Office"); }
+              else if (id(global_wb) == 4) { s->set_wb_mode(s, 4); id(camera_wb_select).publish_state("Home"); }
+            }
+
+            // 3. Restore Effect
+            if (id(global_effect) == 0) { s->set_special_effect(s, 0); id(camera_effect_select).publish_state("No Effect"); }
+            else if (id(global_effect) == 1) { s->set_special_effect(s, 1); id(camera_effect_select).publish_state("Negative"); }
+            else if (id(global_effect) == 2) { s->set_special_effect(s, 2); id(camera_effect_select).publish_state("Grayscale"); }
+            else if (id(global_effect) == 3) { s->set_special_effect(s, 3); id(camera_effect_select).publish_state("Red Tint"); }
+            else if (id(global_effect) == 4) { s->set_special_effect(s, 4); id(camera_effect_select).publish_state("Green Tint"); }
+            else if (id(global_effect) == 5) { s->set_special_effect(s, 5); id(camera_effect_select).publish_state("Blue Tint"); }
+            else if (id(global_effect) == 6) { s->set_special_effect(s, 6); id(camera_effect_select).publish_state("Sepia"); }
+
+            // 4. Restore Sliders
+            s->set_quality(s, id(global_quality)); id(camera_jpeg_quality).publish_state(id(global_quality));
+            s->set_brightness(s, id(global_brightness)); id(camera_brightness).publish_state(id(global_brightness));
+            s->set_contrast(s, id(global_contrast)); id(camera_contrast).publish_state(id(global_contrast));
+            s->set_saturation(s, id(global_saturation)); id(camera_saturation).publish_state(id(global_saturation));
+
+            // 5. Restore Toggles
+            s->set_hmirror(s, id(global_hmirror) ? 1 : 0); id(camera_hmirror).publish_state(id(global_hmirror));
+            s->set_vflip(s, id(global_vflip) ? 1 : 0); id(camera_vflip).publish_state(id(global_vflip));
+            s->set_exposure_ctrl(s, id(global_aec) ? 1 : 0); id(camera_aec).publish_state(id(global_aec));
+          }
+
+esp32:
+  board: esp32cam
+  framework:
+    type: arduino
+
+globals:
+  - id: global_res
+    type: int
+    restore_value: yes
+    initial_value: '4'
+  - id: global_wb
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: global_effect
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: global_quality
+    type: int
+    restore_value: yes
+    initial_value: '12'
+  - id: global_brightness
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: global_contrast
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: global_saturation
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: global_hmirror
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: global_vflip
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+  - id: global_aec
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+
+esp32_camera:
+  name: "ESP32 Camera"
+  id: my_camera
+  external_clock:
+    pin: GPIO0
+    frequency: 20MHz
+  i2c_pins: { sda: GPIO26, scl: GPIO27 }
+  data_pins: [GPIO5, GPIO18, GPIO19, GPIO21, GPIO36, GPIO39, GPIO34, GPIO35]
+  vsync_pin: GPIO25
+  href_pin: GPIO23
+  pixel_clock_pin: GPIO22
+  power_down_pin: GPIO32
+  resolution: 640x480
+  jpeg_quality: 12
+
+select:
+  - platform: template
+    name: "Camera Resolution"
+    id: camera_res_select
+    optimistic: true
+    options:
+      - "UXGA (1600x1200)"
+      - "SXGA (1280x1024)"
+      - "XGA (1024x768)"
+      - "SVGA (800x600)"
+      - "VGA (640x480)"
+      - "CIF (400x296)"
+      - "QVGA (320x240)"
+    initial_option: "VGA (640x480)"
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            if (x == "UXGA (1600x1200)") { s->set_framesize(s, FRAMESIZE_UXGA); id(global_res) = 0; }
+            else if (x == "SXGA (1280x1024)") { s->set_framesize(s, FRAMESIZE_SXGA); id(global_res) = 1; }
+            else if (x == "XGA (1024x768)") { s->set_framesize(s, FRAMESIZE_XGA); id(global_res) = 2; }
+            else if (x == "SVGA (800x600)") { s->set_framesize(s, FRAMESIZE_SVGA); id(global_res) = 3; }
+            else if (x == "VGA (640x480)") { s->set_framesize(s, FRAMESIZE_VGA); id(global_res) = 4; }
+            else if (x == "CIF (400x296)") { s->set_framesize(s, FRAMESIZE_CIF); id(global_res) = 5; }
+            else if (x == "QVGA (320x240)") { s->set_framesize(s, FRAMESIZE_QVGA); id(global_res) = 6; }
+
+  - platform: template
+    name: "White Balance Mode"
+    id: camera_wb_select
+    optimistic: true
+    options:
+      - "Auto"
+      - "Sunny"
+      - "Cloudy"
+      - "Office"
+      - "Home"
+    initial_option: "Auto"
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            if (x == "Auto") { s->set_whitebal(s, 1); s->set_wb_mode(s, 0); id(global_wb) = 0; }
+            else {
+              s->set_whitebal(s, 1);
+              if (x == "Sunny") { s->set_wb_mode(s, 1); id(global_wb) = 1; }
+              else if (x == "Cloudy") { s->set_wb_mode(s, 2); id(global_wb) = 2; }
+              else if (x == "Office") { s->set_wb_mode(s, 3); id(global_wb) = 3; }
+              else if (x == "Home") { s->set_wb_mode(s, 4); id(global_wb) = 4; }
+            }
+
+  - platform: template
+    name: "Effect"
+    id: camera_effect_select
+    optimistic: true
+    options:
+      - "No Effect"
+      - "Negative"
+      - "Grayscale"
+      - "Red Tint"
+      - "Green Tint"
+      - "Blue Tint"
+      - "Sepia"
+    initial_option: "No Effect"
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            if (x == "No Effect") { s->set_special_effect(s, 0); id(global_effect) = 0; }
+            else if (x == "Negative") { s->set_special_effect(s, 1); id(global_effect) = 1; }
+            else if (x == "Grayscale") { s->set_special_effect(s, 2); id(global_effect) = 2; }
+            else if (x == "Red Tint") { s->set_special_effect(s, 3); id(global_effect) = 3; }
+            else if (x == "Green Tint") { s->set_special_effect(s, 4); id(global_effect) = 4; }
+            else if (x == "Blue Tint") { s->set_special_effect(s, 5); id(global_effect) = 5; }
+            else if (x == "Sepia") { s->set_special_effect(s, 6); id(global_effect) = 6; }
+
+number:
+  - platform: template
+    name: "JPEG Quality"
+    id: camera_jpeg_quality
+    optimistic: true
+    min_value: 10
+    max_value: 63
+    step: 1
+    initial_value: 12
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            s->set_quality(s, (int)x);
+            id(global_quality) = (int)x;
+
+  - platform: template
+    name: "Brightness"
+    id: camera_brightness
+    optimistic: true
+    min_value: -2
+    max_value: 2
+    step: 1
+    initial_value: 0
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            s->set_brightness(s, (int)x);
+            id(global_brightness) = (int)x;
+
+  - platform: template
+    name: "Contrast"
+    id: camera_contrast
+    optimistic: true
+    min_value: -2
+    max_value: 2
+    step: 1
+    initial_value: 0
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            s->set_contrast(s, (int)x);
+            id(global_contrast) = (int)x;
+
+  - platform: template
+    name: "Saturation"
+    id: camera_saturation
+    optimistic: true
+    min_value: -2
+    max_value: 2
+    step: 1
+    initial_value: 0
+    on_value:
+      then:
+        - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            s->set_saturation(s, (int)x);
+            id(global_saturation) = (int)x;
+
+switch:
+  - platform: template
+    name: "Horizontal Mirror"
+    id: camera_hmirror
+    optimistic: true
+    turn_on_action:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          s->set_hmirror(s, 1);
+          id(global_hmirror) = true;
+    turn_off_action:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          s->set_hmirror(s, 0);
+          id(global_hmirror) = false;
+
+  - platform: template
+    name: "Vertical Flip"
+    id: camera_vflip
+    optimistic: true
+    turn_on_action:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          s->set_vflip(s, 1);
+          id(global_vflip) = true;
+    turn_off_action:
+       - lambda: |-
+            sensor_t * s = esp_camera_sensor_get();
+            s->set_vflip(s, 0);
+            id(global_vflip) = false;
+  - platform: template
+    name: "Auto Exposure (AEC)"
+    id: camera_aec
+    optimistic: true
+    turn_on_action:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          s->set_exposure_ctrl(s, 1);
+          id(global_aec) = true;
+    turn_off_action:
+      - lambda: |-
+          sensor_t * s = esp_camera_sensor_get();
+          s->set_exposure_ctrl(s, 0);
+          id(global_aec) = false;

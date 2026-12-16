@@ -1,0 +1,23 @@
+esphome:
+  name: pcf8523-test
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          id(pcf8523_rtc).write_byte(0x10, 0x02); // 1 Hz clock
+          id(pcf8523_rtc).write_byte(0x11, 5);    // 5 seconds (change to 60 for 1 min)
+          id(pcf8523_rtc).write_byte(0x0F, 0xBA); // Pulsed SQW (TAM=1), CLKOUT disabled
+          id(pcf8523_rtc).write_byte(0x01, 0x02); // Enable Timer A interrupt & clear flag
+
+esp32:
+  board: esp32dev
+
+logger:
+
+i2c:
+  sda: GPIO04
+  scl: GPIO05
+
+i2c_device:
+  - id: pcf8523_rtc
+    address: 0x68

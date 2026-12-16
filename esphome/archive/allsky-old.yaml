@@ -1,0 +1,439 @@
+substitutions:
+  name: allsky-old
+  friendly_name: allsky_old
+  mqtt_image_raw_topic: '${name}/image/raw'
+  mqtt_astromode_topic: '${name}/astromode'
+  mqtt_image_data_topic: '${name}/image/data'
+  nBootFrames: '2'
+globals:
+  - id: publishing
+    type: bool
+    initial_value: 'false'
+  - id: counter
+    type: int
+    initial_value: '0'
+  - id: session_id
+    type: unsigned long
+    initial_value: '0'
+  - id: astromode
+    type: int
+    initial_value: '0'
+  - id: frames2capture
+    type: int
+    initial_value: '-1'
+  - id: bootFrames
+    type: int
+    initial_value: ${nBootFrames}
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    - priority: 100
+      then:
+        - if:
+            condition:
+              switch.is_on: block_sleep_switch
+            then:
+              - deep_sleep.prevent: deep_sleep_component
+              - logger.log: 'Deep sleep blocked on boot by switch configuration.'
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+api:
+  
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Speeds up reconnection if the connection drops
+  #fast_connect: true
+
+  # Optional: Assign a static IP to keep the network stream reliable
+  # manual_ip:
+  #   static_ip: 192.168.1.150
+  #   gateway: 192.168.1.1
+  #   subnet: 255.255.255.0
+
+  # Fallback hotspot if your main Wi-Fi network goes down
+  ap:
+    ssid: '${name} Fallback'
+    password: !secret wifi_password
+
+ota:
+  platform: esphome
+  password: !secret wifi_password
+
+captive_portal:
+logger:
+  level: WARN
+  logs:
+    mqtt: NONE
+    mqtt.componenet: NONE
+
+time:
+  - platform: homeassistant
+    id: sntp_time
+    timezone: ""
+
+deep_sleep:
+  id: deep_sleep_component
+  sleep_duration: 30s # Fallback duration
+
+i2c:
+  - id: camera_i2c
+    sda: GPIO40
+    scl: GPIO39
+esp32_camera:
+  name: 'ov5640 camera'
+  id: 'ov5640'
+  external_clock:
+    pin: GPIO10
+    frequency: 8Mhz
+  i2c_id: camera_i2c
+  data_pins:
+    - GPIO15
+    - GPIO17
+    - GPIO18
+    - GPIO16
+    - GPIO14
+    - GPIO12
+    - GPIO11
+    - GPIO48
+  vsync_pin: GPIO38
+  href_pin: GPIO47
+  pixel_clock_pin: GPIO13
+  power_down_pin: GPIO21
+  #reset_pin: GPIO1
+
+  # Astrophotography Settings
+  #resolution: 2560x1920 # Lock to full 5MP sensor size for max light detail
+  resolution: 800x600
+  jpeg_quality: 20 # High quality/low compression to preserve faint star details
+  max_framerate: 1fps
+  idle_framerate: 1fps # Force slow frame cycling to preserve processing memory
+
+  on_image:
+    then:
+      - logger.log: 'got a Frame'
+      - lambda: |-
+
+          if( id( bootFrames) > 0)
+          {
+            id( bootFrames)--;
+            ESP_LOGE( "ON_IMAGE", "...Frame skipped");
+            return;
+          }
+
+          // Check if the MQTT broker is actually connected
+          // and we are not in middle of publishing a frame already
+          // and we haven't reached our frame limit
+          if ( id(astromode) != 0 &&  id(my_mqtt).is_connected() && id(publishing) == false && id( frames2capture) > 0 && id( counter) < id( frames2capture))
+          {
+            id( publishing) = true;
+            id( counter) ++;
+            id( publishing) = true;
+            uint8_t* payload_bytes = image.data;
+            size_t payload_size = image.length;
+
+            // build the topic
+            std::string topic = str_sprintf("%s/%s/%ld/%0d", 
+              "${mqtt_image_raw_topic}",
+              id(astromode) == 1 ? "night" : "day",
+              id(session_id),
+              id(counter));
+                    
+            // Use id(my_mqtt) to target your defined component instance
+            id(my_mqtt).publish(
+              topic, 
+              std::string(reinterpret_cast<const char*>(payload_bytes), payload_size),
+              0, 
+              false);
+              
+            ESP_LOGE( "ON_IMAGE", "Frame snt via MQTT");
+            id( publishing) = false;
+
+          }
+      - delay: 200ms
+      - lambda: |-        
+          if( id(frames2capture) > 0 && id(counter) >= id(frames2capture))
+          {
+            id(enter_sleep).execute();
+          }
+mqtt:
+  id: my_mqtt
+  idf_send_async: true
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  will_message:  
+  birth_message:
+    
+  # Global listeners for incoming command strings
+  on_message:
+    - topic: ${mqtt_astromode_topic}
+      payload: 'ON'
+      then:
+        - switch.turn_on: astro_mode_switch
+        - globals.set:
+            id: bootFrames
+            value: ${nBootFrames};         
+        - lambda: |-
+            if( id( astromode) != 1)
+            {
+              id( counter) = 0;
+              id( astromode) = 1;
+              id( session_id) = id(sntp_time).timestamp_now();
+
+              sensor_t * s = esp_camera_sensor_get();
+              if (s != nullptr) 
+              {
+                // 1. Exposure Subsystem (Force max manual exposure)
+                s->set_exposure_ctrl(s, 0);  // 0 = Disable Auto Exposure (AEC)
+                s->set_aec2(s, 0);           // 0 = Disable secondary AE logic
+                s->set_ae_level(s, 0);       // 0 = Reset target exposure bias (-2 to 2)
+                s->set_aec_value(s, 1200);   // Set shutter open time to absolute maximum (0-1200)
+
+                // 2. Gain Subsystem (Force manual sensor gain amplification)
+                s->set_gain_ctrl(s, 0);      // 0 = Disable Auto Gain Control (AGC)
+                s->set_agc_gain(s, 30);      // Set raw hardware gain to max limits (0 to 30)
+                s->set_gainceiling(s, GAINCEILING_4X); // Fail-safe limit for the ADC converter
+
+                // 3. White Balance & Processing Matrices (Lock color channels)
+                s->set_whitebal(s, 0);       // 0 = Disable Auto White Balance (AWB)
+                s->set_awb_gain(s, 0);       // 0 = Disable automatic engine gain scaling
+                s->set_wb_mode(s, 1);        // 1 = Hardcode to 'Sunny' spectrum lock (0 to 4)
+
+                // 4. Astro Noise Reductions & Lens Optimizations
+                s->set_bpc(s, 1);            // 1 = Enable Black Pixel Cancellation (hot-pixel wipe)
+                s->set_wpc(s, 1);            // 1 = Enable White Pixel Cancellation
+                s->set_raw_gma(s, 0);        // 0 = Disable aggressive gamma digital curves
+                s->set_lenc(s, 0);           // 0 = Disable Lens Correction (kills artificial halo ring artifacts)
+                
+                id( frames2capture) = 10;            
+
+                ESP_LOGI("custom_camera", "Astrophotography hardware registers successfully locked.");
+              } 
+              else
+              {
+                ESP_LOGE("custom_camera", "Critical Error: Camera sensor pointer unavailable.");
+              }
+            }
+
+    - topic: ${mqtt_astromode_topic}
+      payload: 'OFF'
+      then:
+        - switch.turn_off: astro_mode_switch
+        - globals.set:
+            id: bootFrames
+            value: ${nBootFrames};         
+        - lambda: |-
+            if( id( astromode) != -1)
+            {
+              id( counter) = 0;
+              id( astromode) = -1;
+              id( session_id) = id(sntp_time).timestamp_now();
+
+              sensor_t * s = esp_camera_sensor_get();
+              if (s != nullptr) 
+              {
+                 // Restore Automatic System Routines
+                 s->set_exposure_ctrl(s, 1);  // 1 = Auto Exposure (AEC)
+                 s->set_aec2(s, 1);           // Enable secondary auto exposure logic
+                 s->set_ae_level(s, 0);       // Default target center bias
+
+                 s->set_gain_ctrl(s, 1);      // 1 = Auto Gain Control (AGC)
+                 s->set_gainceiling(s, GAINCEILING_2X); // Lower gain floor to prevent day noise
+
+                 s->set_whitebal(s, 1);       // 1 = Auto White Balance (AWB)
+                 s->set_awb_gain(s, 1);       
+                 s->set_wb_mode(s, 0);        // 0 = Auto spectrum adaptation
+
+                 // Restore Normal Digital Image Enhancement Processing
+                 s->set_bpc(s, 0);            // Normal hot pixel logic
+                 s->set_wpc(s, 1);            
+                 s->set_raw_gma(s, 1);        // Enable standard daylight gamma processing
+                 s->set_lenc(s, 1);           // Enable Lens Correction (fixes dark vignetted corners)
+                
+                 id( frames2capture) = 1;
+
+                 ESP_LOGI("camera_mode", "Switched to AUTOMATIC NORMAL mode.");
+              }
+              else
+              {
+                  ESP_LOGE("custom_camera", "Critical Error: Camera sensor pointer unavailable.");
+              }  
+            }
+
+    - topic: '${name}/sleep_duration'
+      then:
+        - lambda: |-
+            float value = atof(x.c_str()); 
+            if (value >= 1 && value <= 120) {
+              id(sleep_duration_slider).publish_state(value);
+            }
+    - topic: '${name}/block_sleep'
+      then:
+        - lambda: |-
+            if (x == "ON") {
+              id(block_sleep_switch).turn_on();
+            } else if (x == "OFF") {
+              id(block_sleep_switch).turn_off();
+            }
+    - topic: '${name}/go_to_sleep'
+      then:
+        - if:
+            condition:
+              switch.is_off: block_sleep_switch
+            then:
+              - logger.log: 'Going to sleep on demand via MQTT trigger...'
+              - deep_sleep.enter: deep_sleep_component
+            else:
+              - logger.log: 'Sleep command ignored because Block Deep Sleep is ON.'
+
+# MQTT Switch to toggle camera profiles remo
+switch:
+  - platform: gpio
+    name: fan switch
+    pin: GPIO02
+    id: fan_switch
+
+  - platform: template
+    name: 'Astro Mode Switch'
+    id: astro_mode_switch
+    optimistic: true
+    assumed_state: true
+    icon: 'mdi:weather-night'
+
+    on_turn_on:
+      then:
+        - logger.log: 'Turning ON Astrophotography Mode...'
+        - mqtt.publish:
+            topic: ${mqtt_astromode_topic}
+            payload: 'ON'
+            retain: true
+
+        # Using a C++ Lambda to write directly to the underlying camera driver
+    on_turn_off:
+      then:
+        - logger.log: 'Restoring to Standard Auto Day Mode...'
+        - mqtt.publish:
+            topic: ${mqtt_astromode_topic}
+            payload: 'OFF'
+            retain: true
+
+  - platform: template
+    name: 'Block Deep Sleep'
+    id: block_sleep_switch
+    optimistic: true
+    on_turn_on:
+      then:
+        - deep_sleep.prevent: deep_sleep_component
+        - mqtt.publish:
+            topic: '${name}/block_sleep/state'
+            payload: 'ON'
+            retain: true
+        - logger.log: 'Deep sleep BLOCKED.'
+    on_turn_off:
+      then:
+        - deep_sleep.allow: deep_sleep_component
+        - mqtt.publish:
+            topic: '${name}/block_sleep/state'
+            payload: 'OFF'
+            retain: true
+        - logger.log: 'Deep sleep ALLOWED.'
+
+number:
+  - platform: template
+    name: 'Manual Exposure Value'
+    optimistic: true
+    min_value: 0
+    max_value: 1200
+    step: 10
+    initial_value: 1200
+    on_value:
+      then:
+        - lambda: |-
+            id(ov5640)->set_aec_value(x);
+
+  - platform: template
+    name: 'Sleep Duration'
+    id: sleep_duration_slider
+    min_value: 0
+    max_value: 300
+    step: 30
+    optimistic: true
+    restore_value: true
+    initial_value: 60
+    unit_of_measurement: s
+    on_value:
+      then:
+        - mqtt.publish:
+            topic: '${name}/sleep_duration/state'
+            payload: !lambda |-
+              return str_sprintf("%.0f", x);
+            retain: true
+        - lambda: |-
+            uint32_t sleep_ms = x * 1000;
+            id(deep_sleep_component).set_sleep_duration(sleep_ms);
+            ESP_LOGI("mqtt_sleep", "Duration updated to %d ms", sleep_ms);
+
+sensor:
+  - platform: adc
+    pin: GPIO1 # Maps to Physical Pin A0 on the Xiao ESP32-S3
+    id: raw_battery_voltage
+    name: 'Solar Battery Voltage'
+    update_interval: 60s
+    attenuation: 12db
+    unit_of_measurement: 'V'
+    device_class: 'voltage'
+    state_class: 'measurement'
+    accuracy_decimals: 2
+    filters:
+      - multiply: 1.4166 # Inverted resistor divider ratio: (10+24)/24
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+
+  # This virtual sensor converts the voltage into a 0-100% capacity readout
+  - platform: template
+    name: 'Solar Battery Capacity'
+    unit_of_measurement: '%'
+    device_class: 'battery'
+    state_class: 'measurement'
+    accuracy_decimals: 0
+    lambda: |-
+      float voltage = id(raw_battery_voltage).state;
+      if (isnan(voltage)) return {};
+      // Maps typical Li-ion 3.2V (0%) to 4.2V (100%) linearly
+      float percentage = (voltage - 3.2) / (4.2 - 3.2) * 100.0;
+      if (percentage > 100.0) percentage = 100.0;
+      if (percentage < 0.0) percentage = 0.0;
+      return percentage;
+
+button:
+  - platform: template
+    name: 'Trigger Deep Sleep'
+    icon: 'mdi:sleep'
+    on_press:
+      then:
+        - logger.log: 'Entering deep sleep...'
+        - script.execute: enter_sleep
+script:
+  - id: enter_sleep
+    mode: queued
+    then:
+      - logger.log: "Checking deep sleep constraints..."
+      - if:
+          condition:
+            switch.is_off: block_sleep_switch
+          then:
+            - logger.log: "No constraints found. Entering deep sleep now..."
+            - deep_sleep.enter: deep_sleep_component

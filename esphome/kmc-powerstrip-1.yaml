@@ -1,0 +1,9 @@
+substitutions:
+  name: kmcps01
+  friendly_name: kmc power strip 1
+packages:
+  wifi_net: !include common/wifi.yaml
+  kmc_plug: !include common/kmc-powerstrip-20406.yaml
+
+logger:
+api:

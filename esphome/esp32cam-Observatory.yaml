@@ -1,0 +1,20 @@
+esphome:
+  name: esp32cam-observatory
+  friendly_name: Observatory Camera
+
+packages:
+  camera_hw: !include common/esp32cam-chambers.yaml
+
+esp32_camera:
+  vertical_flip: false
+  horizontal_mirror: false
+
+sensor:
+  - platform: dht
+    pin: GPIO13  # Change to your microcontroller's pin (e.g., GPIO4, D2, etc.)
+    model: DHT22  # Use 'AM2302' or 'DHT22' depending on your sensor variant
+    temperature:
+      name: "Observatory Temperature"
+    humidity:
+      name: "Observatory Humidity"
+    update_interval: 60s

@@ -1,0 +1,754 @@
+substitutions:
+  name: allsky
+  friendly_name: allSky
+  mqtt_image_raw_topic: '${name}/image/raw'
+  mqtt_astromode_topic: '${name}/astromode'
+  mqtt_sleep_duration_topic: '${name}/sleep_duration'
+  mqtt_adc_state_topic: '${name}/voltage'
+  mqtt_session_topic: '${name}/session'
+  
+  nBootFrames: '1'
+  httpServer: 'http://homeassistant.local:8080'
+globals:
+  - id: last_fb_return_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: publishing
+    type: bool
+    initial_value: 'false'
+  - id: counter
+    type: int
+    initial_value: '0'
+  - id: session_id
+    type: int64_t
+    initial_value: '0'
+    restore_value: true
+  - id: astromode
+    type: int
+    initial_value: '0'
+  - id: frames2capture
+    type: int
+    initial_value: '-1'
+  - id: bootFrames
+    type: int
+    initial_value: ${nBootFrames}
+  - id: allowDeepSleep
+    type: bool
+    initial_value: 'false'
+    restore_value: true
+  - id: disableCapture
+    type: bool
+    initial_value: 'false'
+  - id: sleepDuration
+    type: uint
+    initial_value: '0'
+  - id: night_tier
+    type: int
+    restore_value: yes
+    initial_value: '3'  # Default to 6s
+  - id: day_tier
+    type: int
+    restore_value: yes
+    initial_value: '2'  # Default to 6 lines (~1.8ms)
+  - id: low_battery_lockout
+    type: bool
+    initial_value: 'false'
+    restore_value: yes
+    
+preferences:
+    id: flash_id
+
+http_request:
+  verify_ssl: false
+  
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  includes:
+    - <esp_camera.h>
+    - <esp_http_client.h>
+    - <driver/ledc.h>
+    - <soc/lcd_cam_struct.h>
+    - <driver/ledc.h>
+
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            // Clear all interrupt flags AND disable interrupt enables while awake
+            if (id(pcf8523_rtc).write_byte(0x01, 0x00)) {
+              ESP_LOGI("pcf8523", "Cleared flags and disarmed RTC interrupts on boot");
+            } else {
+              ESP_LOGE("pcf8523", "Failed to communicate with PCF8523 on boot");
+            }
+ #           gpio_hold_dis(GPIO_NUM_2);
+ #           gpio_hold_dis(GPIO_NUM_4);
+ #           gpio_deep_sleep_hold_dis();
+
+    - priority: 550
+      then:
+        - lambda: |-
+            // 1. Stop Timer A & B and keep CLKOUT disabled (High-Z) while awake (0x38)
+            id(pcf8523_rtc).write_byte(0x0F, 0x38);
+
+            // 2. Clear all interrupt flags AND disable interrupt enables while awake (0x00)
+            if (id(pcf8523_rtc).write_byte(0x01, 0x00)) {
+              ESP_LOGI("pcf8523", "Disarmed Timer B and cleared Control_2 on boot");
+            }
+
+    - priority: 500
+      then:
+        # 1. Turn on your voltage divider switch, settle, read battery voltage, turn off
+        - switch.turn_on: volt_switch
+        - delay: 10ms
+        - component.update: raw_battery_voltage
+        - switch.turn_off: volt_switch
+
+        # 2. Evaluate 3.3V cutoff and 3.5V resume hysteresis
+        - lambda: |-
+            float v = id(raw_battery_voltage).state;
+            if (v < 3.30f) {
+              id(low_battery_lockout) = true;
+            } else if (v >= 3.50f) {
+              id(low_battery_lockout) = false;
+            }
+
+        # 3. If locked out, override duration to 30m (1800s) and call enter_sleep
+        - if:
+            condition:
+              lambda: 'return id(low_battery_lockout);'
+            then:
+              - logger.log: "Battery low (<3.3V/3.5V lockout) - sleeping 30 min"
+              - globals.set:
+                  id: sleepDuration
+                  value: '1800'
+              - globals.set:
+                  id: allowDeepSleep
+                  value: 'true'
+              - script.execute: enter_sleep
+            else:
+              - wifi.enable:
+
+    - priority: -100
+      then:
+        - if:
+            condition:
+              lambda: 'return !id(allowDeepSleep);'
+            then:
+              - deep_sleep.prevent: deep_sleep_component
+              - logger.log: 'Deep sleep blocked on boot by switch configuration.'
+                
+        - switch.turn_on: fan_switch
+        - switch.turn_on: volt_switch # this will report the voltage
+
+        - lambda: |-
+            camera_config_t config = {};
+            config.ledc_channel = LEDC_CHANNEL_0;
+            config.ledc_timer = LEDC_TIMER_0;
+
+            // Seeed Studio XIAO ESP32S3 Sense Pin Mapping
+            config.pin_d0 = 15;
+            config.pin_d1 = 17;
+            config.pin_d2 = 18;
+            config.pin_d3 = 16;
+            config.pin_d4 = 14;
+            config.pin_d5 = 12;
+            config.pin_d6 = 11;
+            config.pin_d7 = 48;
+            config.pin_xclk = 10;
+            config.pin_pclk = 13;
+            config.pin_vsync = 38;
+            config.pin_href = 47;
+            config.pin_sccb_sda = 40;
+            config.pin_sccb_scl = 39;
+            config.pin_pwdn = -1;
+            config.pin_reset = -1;
+
+            config.xclk_freq_hz = 8000000;            // 10MHz prevents DMA tearing
+            config.pixel_format = PIXFORMAT_GRAYSCALE; // Forces 1-byte/pixel raw buffer
+            config.frame_size = FRAMESIZE_QSXGA;       // Full 5MP (2592x1944)
+            config.fb_count = 1;
+            config.fb_location = CAMERA_FB_IN_PSRAM;
+            config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+
+            // esp_camera_init automatically starts XCLK at 10MHz before probing SCCB
+            esp_err_t err = esp_camera_init(&config);
+            if (err != ESP_OK) {
+              ESP_LOGE("astro", "Camera init failed: 0x%x", err);
+              return;
+            }
+            LCD_CAM.cam_ctrl1.cam_2byte_en = 0;
+            sensor_t * s = esp_camera_sensor_get();
+            if (s != nullptr) {
+              // Wake sensor from software standby and give PLLs 10ms to lock
+              s->set_reg(s, 0x3008, 0x40, 0x00);
+              delay(10);
+              ESP_LOGI("camera_pwr", "OV5640 sensor processing pipeline active.");
+
+              //s->set_pixformat(s, PIXFORMAT_RAW);
+
+              // Shared RAW Bayer overrides
+              s->set_whitebal(s, 0);
+              s->set_awb_gain(s, 0);
+              s->set_exposure_ctrl(s, 0);
+              s->set_aec2(s, 0);
+              s->set_gain_ctrl(s, 0);
+              s->set_bpc(s, 0);
+              s->set_wpc(s, 0);
+              s->set_raw_gma(s, 0);
+              s->set_lenc(s, 0);
+
+              // Disable JPEG engine & route raw sensor output
+              s->set_reg(s, 0x5000, 0xFF, 0x00);
+              s->set_reg(s, 0x5001, 0xFF, 0x00);
+              s->set_reg(s, 0x4300, 0xFF, 0x00);
+              s->set_reg(s, 0x501F, 0x07, 0x03);
+
+              // Center 2560x1920 crop inside the 2592x1944 sensor array
+              s->set_reg(s, 0x3800, 0xFF, 0x00); // X start high (16)
+              s->set_reg(s, 0x3801, 0xFF, 0x10); // X start low
+              s->set_reg(s, 0x3804, 0xFF, 0x0A); // X end high (2575)
+              s->set_reg(s, 0x3805, 0xFF, 0x0F); // X end low
+
+              s->set_reg(s, 0x3802, 0xFF, 0x00); // Y start high (12)
+              s->set_reg(s, 0x3803, 0xFF, 0x0C); // Y start low
+              s->set_reg(s, 0x3806, 0xFF, 0x07); // Y end high (1931)
+              s->set_reg(s, 0x3807, 0xFF, 0x8B); // Y end low
+
+              // Output window size = 2560x1920 (0x0A00 x 0x0780)
+              s->set_reg(s, 0x3808, 0xFF, 0x0A);
+              s->set_reg(s, 0x3809, 0xFF, 0x00);
+              s->set_reg(s, 0x380A, 0xFF, 0x07);
+              s->set_reg(s, 0x380B, 0xFF, 0x80);
+
+              // Horizontal Total Size (HTS = 2844) & Zero ISP Offset
+              s->set_reg(s, 0x380C, 0xFF, 0x0B);
+              s->set_reg(s, 0x380D, 0xFF, 0x1C);
+              s->set_reg(s, 0x3810, 0xFF, 0x00);
+              s->set_reg(s, 0x3811, 0xFF, 0x00);
+              s->set_reg(s, 0x3812, 0xFF, 0x00);
+              s->set_reg(s, 0x3813, 0xFF, 0x00);
+
+              // Slow down OV5640 PLL so ESP32-S3 PSRAM DMA never drops a byte mid-frame
+              s->set_reg(s, 0x3035, 0xF0, 0x20); // System clock divider = 2 (cuts PCLK in half)
+              s->set_reg(s, 0x3036, 0xFF, 0x46); // PLL multiplier = 70
+              
+              s->set_reg(s, 0x4001, 0xFF, 0x02); // Start line for optical black measurement
+              s->set_reg(s, 0x4004, 0xFF, 0x06); // Number of optical black lines sampled
+              s->set_reg(s, 0x4002, 0xFF, 0x40); // Enable BLC target black level control
+              s->set_reg(s, 0x4003, 0xFF, 0x08); // Set digital black pedestal to 8 ADU
+              s->set_reg(s, 0x4000, 0xFF, 0x05); // Enable BLC + update every frame (write last!)
+              ESP_LOGI("astro", "OV5640 initialized in 5MP 8-bit RAW mode");
+            }
+
+esp32:
+  board: seeed_xiao_esp32s3
+  framework:
+    type: esp-idf
+    components:
+      - espressif/esp32-camera^2.0.0
+psram:
+  mode: octal
+  speed: 80MHz
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: NONE
+
+  # Speeds up reconnection if the connection drops
+  #fast_connect: true
+
+  # Optional: Assign a static IP to keep the network stream reliable
+  #manual_ip:
+  #  static_ip: 192.168.1.19
+  #  gateway: 192.168.1.1
+  #  subnet: 255.255.255.0
+
+  # Fallback hotspot if your main Wi-Fi network goes down
+  ap:
+    ssid: '${name} Fallback'
+    password: !secret wifi_password
+
+ota:
+  platform: esphome
+  password: !secret wifi_password
+
+captive_portal:
+
+#api:
+  
+logger:
+  level: DEBUG
+#  logs:
+#    mqtt: NONE
+#    mqtt.componenet: NONE
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/fenntunne2/esphome-pcf8523
+    components: [pcf8523]
+
+time:
+  - platform: pcf8523
+    id: rtc_timer
+    i2c_id: pcf8523_i2c
+    address: 0x68
+#    update_interval: 15min
+  
+  - platform: sntp
+    id: sntp_time
+    timezone: ""
+    on_time_sync:
+      then:
+      -  pcf8523.write_time:
+           id: rtc_timer   
+      - logger.log:
+          format: 'Updating RTC'
+          level: WARN
+         
+deep_sleep:
+  id: deep_sleep_component
+  #wakeup_pin:
+  #  number: GPIO08
+  #  inverted: true
+  #  mode:
+  #    input: true
+  #    pullup: false
+
+i2c:
+  # External bus for your PCF8523 RTC module
+  - id: pcf8523_i2c
+    sda: GPIO5
+    scl: GPIO6
+    scan: true
+    
+# Add this generic I2C device wrapper for the PCF8523
+i2c_device:
+  - id: pcf8523_rtc
+    i2c_id: pcf8523_i2c
+    address: 0x68
+     
+mqtt:
+  id: mqtt_broker
+  idf_send_async: false
+  keepalive: 30s
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  will_message:  
+  birth_message:
+  topic_prefix: allsky-astro
+    
+  # Global listeners for incoming command strings
+  on_message:
+    # Unified Camera Mode & Exposure Tier Topic (e.g., "ON:4" or "OFF:2")
+    - topic: ${mqtt_astromode_topic}
+      then:
+        - logger.log:
+            format: 'Astromode Command: %s'
+            args: [ 'x.c_str()' ]
+            level: INFO
+        - globals.set:
+            id: bootFrames
+            value: ${nBootFrames}
+        - lambda: |-
+            // 1. Update session ID
+            if (id(rtc_timer).now().is_valid())
+              id(session_id) = id(rtc_timer).now().timestamp;
+            else
+              id(session_id)++;
+
+            // 2. Parse "MODE" or "MODE:TIER" (e.g., "ON:4" or "OFF:2")
+            std::string mode_str = x;
+            int parsed_tier = 0;
+
+            size_t sep = x.find(':');
+            if (sep != std::string::npos) {
+              mode_str = x.substr(0, sep);
+              parsed_tier = atoi(x.substr(sep + 1).c_str());
+            }
+
+            int target_mode = id(astromode);
+            if (mode_str == "ON") target_mode = 1;
+            else if (mode_str == "OFF") target_mode = -1;
+            else {
+              ESP_LOGW("camera", "Invalid astromode command: %s", x.c_str());
+              return;
+            }
+
+            // 3. Validate and update tier if provided
+            bool tier_updated = false;
+            if (parsed_tier >= 1 && parsed_tier <= 5) {
+              if (target_mode == 1 && id(night_tier) != parsed_tier) {
+                id(night_tier) = parsed_tier;
+                tier_updated = true;
+              } else if (target_mode == -1 && id(day_tier) != parsed_tier) {
+                id(day_tier) = parsed_tier;
+                tier_updated = true;
+              }
+            }
+
+            // Skip sensor writes if neither mode nor tier actually changed
+            if (target_mode == id(astromode) && !tier_updated) {
+              ESP_LOGD("camera", "Mode and tier unchanged, skipping register update.");
+              return;
+            }
+
+            sensor_t * s = esp_camera_sensor_get();
+            if (s == nullptr) {
+              ESP_LOGE("camera", "Camera sensor not initialized!");
+              return;
+            }
+
+            id(last_fb_return_ms) = 0;
+            id(counter) = 0;
+            id(astromode) = target_mode;
+
+            // 4. Apply Night Mode settings
+            if (target_mode == 1) {
+              const uint8_t vts_hi[] = {0x0C, 0x26, 0x4C, 0x73, 0x9C};
+              const uint8_t vts_lo[] = {0xE4, 0x84, 0xF4, 0x64, 0x40};
+              const uint8_t exp_2[]  = {0x00, 0x02, 0x04, 0x07, 0x09};
+              const uint8_t exp_1[]  = {0xCD, 0x67, 0xCE, 0x35, 0xC3};
+              const uint8_t exp_0[]  = {0x00, 0x00, 0x00, 0x00, 0x00};
+              const int gains[]      = {12,   16,   16,   18,   18}; // Capped at 18 to minimize high-gain banding
+
+              int idx = id(night_tier) - 1;
+              if (idx < 0 || idx > 4) idx = 2;
+
+              s->set_reg(s, 0x380E, 0xFF, vts_hi[idx]);
+              s->set_reg(s, 0x380F, 0xFF, vts_lo[idx]);
+              s->set_agc_gain(s, gains[idx]);
+              s->set_reg(s, 0x3500, 0x0F, exp_2[idx]);
+              s->set_reg(s, 0x3501, 0xFF, exp_1[idx]);
+              s->set_reg(s, 0x3502, 0xFF, exp_0[idx]);
+
+              ESP_LOGI("camera", "Applied Night Tier %d (Gain %d)", idx + 1, gains[idx]);
+              id(frames2capture) = 10;
+            }
+            // 5. Apply Day Mode settings
+            else if (target_mode == -1) {
+              const int day_aec[] = {2, 6, 15, 40, 120};
+              int idx = id(day_tier) - 1;
+              if (idx < 0 || idx > 4) idx = 1;
+
+              s->set_reg(s, 0x380E, 0xFF, 0x07);
+              s->set_reg(s, 0x380F, 0xFF, 0xB0);
+              s->set_agc_gain(s, 0);
+              s->set_aec_value(s, day_aec[idx]);
+
+              ESP_LOGI("camera", "Applied Day Tier %d (AEC %d)", idx + 1, day_aec[idx]);
+              id(frames2capture) = 1;
+            }
+            
+        - mqtt.publish:
+            topic: ${mqtt_session_topic}
+            retain: true
+            payload: !lambda |-
+              return std::to_string( id(session_id));
+                 
+    # Set ammount of time to sleep between sequences
+    - topic: '${mqtt_sleep_duration_topic}'
+      then:
+        - lambda: |-
+            int sec = atoi(x.c_str()); 
+            ESP_LOGI( "Sleep", "SLeep duratoion set to %d seconds", sec);
+            if( sec == 0)
+              id( allowDeepSleep) = false;
+            else
+            {
+              id(sleepDuration) = sec;
+              // id(deep_sleep_component).set_sleep_duration( sec * 1000); 
+              id( allowDeepSleep) = true;
+            }              
+switch:
+  - platform: gpio
+    name: fan switch
+    pin: GPIO02
+    id: fan_switch
+    restore_mode: ALWAYS_ON
+   # internal: true
+    
+  - platform: gpio
+    name: voltage divider switch
+    pin: GPIO04
+    id: volt_switch
+    restore_mode: ALWAYS_ON
+    #internal: true
+            
+sensor:
+  - platform: adc
+    pin: GPIO03
+    id: raw_battery_voltage
+    name: 'Battery Voltage'
+    update_interval: never
+    attenuation: 12db  
+    unit_of_measurement: 'V'
+    device_class: 'voltage'
+    state_class: 'measurement'
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2
+    state_topic: '${mqtt_adc_state_topic}'
+        
+button:
+  - platform: template
+    name: 'Trigger Deep Sleep'
+    icon: 'mdi:sleep'
+    on_press:
+      then:
+        - logger.log: 'Entering deep sleep...'
+        - globals.set:
+            id: allowDeepSleep
+            value: 'true'
+        - script.execute: enter_sleep
+          
+script: 
+  # Enter Deep Sleep. We will be woken by the timer
+  - id: enter_sleep
+    mode: queued
+    then:
+      - logger.log:
+          format: "Checking deep sleep constraints...%d"
+          args: 'id(allowDeepSleep)'
+#      - component.update: raw_battery_voltage
+      - delay: 20ms
+      - if:
+          condition:
+            lambda: 'return id(allowDeepSleep);'
+          then:
+            - logger.log: "No constraints found. Entering deep sleep now..."
+#            - mqtt.disable:
+            - switch.turn_off: volt_switch
+            - switch.turn_off: fan_switch
+            - component.update: flash_id
+            - lambda: |-
+
+                // Make sure the GPIO switches are not bleeding
+                //gpio_reset_pin(GPIO_NUM_2);
+                //gpio_set_direction(GPIO_NUM_2, GPIO_MODE_OUTPUT);
+                //gpio_set_level(GPIO_NUM_2, 0);
+                //gpio_reset_pin(GPIO_NUM_4);
+                //gpio_set_direction(GPIO_NUM_4, GPIO_MODE_OUTPUT);
+                //gpio_set_level(GPIO_NUM_4, 0);
+                //gpio_hold_en(GPIO_NUM_2);
+                //gpio_deep_sleep_hold_en();
+                //ESP_LOGI("sleep_check", "GPIO2 level before deep_sleep: %d", gpio_get_level(GPIO_NUM_2));
+                
+                // 1. Ensure Oscillator is running (Control_1, reg 0x00 -> clear STOP bit 5)
+                uint8_t ctrl1 = 0;
+                id(pcf8523_rtc).read_byte(0x00, &ctrl1);
+                ctrl1 &= ~(1 << 5);
+                id(pcf8523_rtc).write_byte(0x00, ctrl1);
+
+                // 2. Configure Tmr_CLKOUT_ctrl (reg 0x0F):
+                // Bit 7 (TAM) = 0, Bit 6 (TBM) = 1 (pulsed mode for Timer B)
+                // Bits 5:3 (COF) = 111 (0x38 -> CLKOUT disabled / High-Z)
+                // Bits 2:1 (TAC) = 00 (Timer A off), Bit 0 (TBC) = 0 (keep Timer B off while setting)
+                uint8_t tmr_clkout = 0x40 | 0x38; // 0x78
+                id(pcf8523_rtc).write_byte(0x0F, tmr_clkout);
+
+                // 3. Configure Timer B clock source & pulse width (Tmr_B_freq_ctrl, reg 0x12):
+                // Bits 6:4 (TBW) = 111 (218.75 ms low pulse width - plenty long for Waveshare KEY!)
+                // Bits 2:0 (TBQ) = 011 (1/60 Hz = 1 tick per minute; use 010 for 1 Hz = 1 tick per second)
+                uint sleep_seconds = id(sleepDuration);
+                uint8_t freq_bits = 0x02; // Default: 1 Hz (seconds)
+                uint count = 60;
+
+                if (sleep_seconds <= 255) {
+                  freq_bits = 0x02; // 1 Hz (1 to 255 seconds)
+                  count = (sleep_seconds < 1) ? 1 : sleep_seconds;
+                  ESP_LOGI("pcf8526", "Freq (%x) set to %d seconds", freq_bits, count);
+                } else if (sleep_seconds <= 15300) {
+                  freq_bits = 0x03; // 1/60 Hz (1 to 255 minutes)
+                  count = (sleep_seconds + 30) / 60;
+                  ESP_LOGI("pcf8526", "Freq (%x) set to %d minutes", freq_bits, count);
+                } else {
+                  freq_bits = 0x04; // 1/3600 Hz (1 to 255 hours)
+                  count = (sleep_seconds + 1800) / 3600;
+                  if (count > 255) count = 255;
+                  ESP_LOGI("pcf8526", "Freq (%x) set to %d hours", freq_bits, count);
+                }
+
+                uint8_t tmr_b_freq = (0x07 << 4) | freq_bits; // 0x73 (218.75ms pulse, 1-minute ticks)
+                id(pcf8523_rtc).write_byte(0x12, tmr_b_freq);
+
+                // 4. Set Timer B duration (Tmr_B_reg, reg 0x13):
+                id(pcf8523_rtc).write_byte(0x13, count);
+
+                // 5. Clear all flags & enable Timer B Interrupt (Control_2, reg 0x01):
+                // Bit 0 (CTBIE) = 1, all flag bits (7, 6, 5, 3) = 0
+                id(pcf8523_rtc).write_byte(0x01, 0x00);
+                id(pcf8523_rtc).write_byte(0x01, 0x01);
+
+                // 6. Start Timer B by setting Bit 0 (TBC = 1) in Tmr_CLKOUT_ctrl (reg 0x0F)
+                id(pcf8523_rtc).write_byte(0x0F, tmr_clkout | 0x01);
+
+                // 7. Force the OV5640 into software standby register mode to drop current
+                sensor_t * s = esp_camera_sensor_get();
+                if (s != nullptr) {
+                  s->set_reg(s, 0x3008, 0x40, 0x40);
+                  ESP_LOGI("camera_pwr", "OV5640 Sensor set to internal Standby.");
+                  ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+                  ESP_LOGI("camera_pwr", "Hardware XCLK signal stopped. Subsystem fully disabled.");
+                }
+                
+                // 8. Reset GPIO8 (D9) to plain INPUT and verify external 10k pull-up to XIAO 3.3V holds it HIGH (1)
+#                gpio_reset_pin(GPIO_NUM_8);
+#                gpio_set_direction(GPIO_NUM_8, GPIO_MODE_INPUT);
+#                gpio_set_pull_mode(GPIO_NUM_8, GPIO_FLOATING);
+#                delay(5);
+#                ESP_LOGI("sleep_check", "GPIO8 level before deep_sleep: %d", gpio_get_level(GPIO_NUM_8));
+              
+            - delay: 200ms
+            - deep_sleep.enter:
+                id: deep_sleep_component
+
+
+  # Captures the Sequence of images.
+  # This will only capture frames when we need them.
+  - id: capture_sequence_script
+    mode: single          # Skips the trigger if the previous capture/upload hasn't finished
+    then:
+      - lambda: |-
+          // 1. Check if we already hit our frame limit and trigger sleep
+          if (id(frames2capture) > 0 && id(counter) >= id(frames2capture)) {
+            id(enter_sleep).execute();
+            return;
+          }
+
+          // 2. Check preconditions before grabbing a frame
+          if (id(astromode) == 0 || !id(mqtt_broker).is_connected() || id(publishing) || id(frames2capture) <= 0) {
+            return;
+          }
+
+          // 2b. In night mode, wait ~85% of the active tier's exposure before polling fb_get()
+          if (id(astromode) == 1 && id(last_fb_return_ms) > 0) 
+          {
+            // Tier wait times in ms for Tiers 1-5 (1s, 3s, 6s, 9s, 12.2s)
+            const uint32_t tier_wait_ms[] = {800, 2500, 5200, 7800, 11000};
+            int idx = id(night_tier) - 1;
+            if (idx < 0 || idx > 4) idx = 2;
+
+            uint32_t elapsed = millis() - id(last_fb_return_ms);
+            if (elapsed < tier_wait_ms[idx]) {
+              return;
+            }
+          }
+          
+          // 3. Grab raw framebuffer from OV5640
+          camera_fb_t *fb = esp_camera_fb_get();
+          if (!fb) {
+            ESP_LOGE("astro", "Failed to capture framebuffer");
+            return;
+          }
+
+          ESP_LOGI("astro", "Got a Frame");
+
+          // 4. Discard boot/settling frames and immediately free PSRAM buffer
+          if (id(bootFrames) > 0) {
+            id(bootFrames)--;
+            ESP_LOGI("ON_IMAGE", "...Frame skipped (%d remaining)", id(bootFrames));
+            esp_camera_fb_return(fb);
+            id(last_fb_return_ms) = millis();
+            return;
+          }
+
+          id(publishing) = true;
+          id(counter)++;
+
+          ESP_LOGI("camera", "Captured frame: %zu bytes (%ux%u)", fb->len, fb->width, fb->height);
+
+          // 5. Calculate exact exposure time (seconds) from OV5640 registers
+          float exp_sec = 0.01f;
+          sensor_t * s = esp_camera_sensor_get();
+          if (s != nullptr) {
+            uint32_t exp_reg = ((uint32_t)(s->get_reg(s, 0x3500, 0x0F)) << 16) |
+                               ((uint32_t)(s->get_reg(s, 0x3501, 0xFF)) << 8)  |
+                               ((uint32_t)(s->get_reg(s, 0x3502, 0xFF)));
+            uint32_t exp_lines = exp_reg >> 4;
+
+            uint32_t hts = ((uint32_t)(s->get_reg(s, 0x380C, 0xFF)) << 8) |
+                           ((uint32_t)(s->get_reg(s, 0x380D, 0xFF)));
+
+            const float pclk_hz = 14000000.0f;
+            if (hts > 0 && exp_lines > 0) {
+              exp_sec = ((float)exp_lines * (float)hts) / pclk_hz;
+            }
+          }
+
+          // 5. Build dynamic URL using actual framebuffer dimensions (2592x1944)
+          std::string mode_str = id(astromode) == 1 ? "night" : "day";
+          std::string url = std::string("http://192.168.1.96:8090/upload?w=") + std::to_string(fb->width)
+                          + "&h=" + std::to_string(fb->height)
+                          + "&type=light"
+                          + "&mode=" + mode_str
+                          + "&session=" + std::to_string(id(session_id))
+                          + "&frame=" + std::to_string(id(counter))
+                          + "&total=" + std::to_string(id(frames2capture))
+                          + "&exp=" + std::to_string(exp_sec);
+
+          ESP_LOGI("ON_IMAGE", "url = %s", url.c_str());
+
+          esp_http_client_config_t config = {};
+          config.url = url.c_str();
+          config.method = HTTP_METHOD_POST;
+          config.timeout_ms = 2500;
+          config.buffer_size_tx = 4096;
+
+          esp_http_client_handle_t client = esp_http_client_init(&config);
+          if (client == nullptr) {
+            ESP_LOGE("astro_http", "Failed to init HTTP client");
+            esp_camera_fb_return(fb);
+            id(publishing) = false;
+            return;
+          }
+
+          esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
+
+          // 6. Stream 16KB chunks directly from PSRAM buffer
+          esp_err_t err = esp_http_client_open(client, fb->len);
+          if (err == ESP_OK) {
+            const size_t chunk_size = 16384;
+            size_t offset = 0;
+            while (offset < fb->len) {
+              size_t to_write = std::min(chunk_size, fb->len - offset);
+              int written = esp_http_client_write(client, (const char *)(fb->buf + offset), to_write);
+              if (written <= 0) { // Catch both < 0 (error) and 0 (stalled socket) to prevent infinite loop!
+                ESP_LOGE("astro_http", "Stream write failed/stalled at offset %zu (ret=%d)", offset, written);
+                break;
+              }
+              offset += written;
+              esp_task_wdt_reset(); // Prevent 5-second Task Watchdog reboot
+              delay(1);             // Yield CPU so Wi-Fi/TCP stack can drain buffers
+            }
+            if (offset == fb->len) {
+              esp_http_client_fetch_headers(client);
+              int status = esp_http_client_get_status_code(client);
+              ESP_LOGI("astro_http", "[%s] Session %lld Frame %d/%d sent (%zu bytes, status %d)",
+                      mode_str.c_str(), id(session_id), id(counter), id(frames2capture), offset, status);
+            }
+          } else {
+            ESP_LOGE("astro_http", "HTTP open failed: %s", esp_err_to_name(err));
+          }
+
+          // 7. Cleanup HTTP client, free framebuffer, and release publishing flag
+          esp_http_client_close(client);
+          esp_http_client_cleanup(client);
+          esp_camera_fb_return(fb);
+
+          id(last_fb_return_ms) = millis();
+          id(publishing) = false;
+               
+          id(publishing) = false;
+          
+interval:
+  - interval: 1s
+    then:
+      - script.execute: capture_sequence_script
+#      - logger.log: triggered sequence 
+
+

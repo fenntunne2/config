@@ -1,0 +1,164 @@
+substitutions:
+  name: office_esp32cam
+  friendly_name: Office Camera
+
+ # MQTT topics
+  mqtt_mirror_topic: '${name}/mirror'
+  mqtt_flip_topic: '${name}/flip'
+  mqtt_image_raw_topic: '${name}/image/raw'
+
+#packages:
+#  wifi_net: !include common/wifi.yaml
+#  camera_hw: !include common/esp32cam.yaml
+
+globals:
+  - id: publishing
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+esp32:
+  board: esp32cam
+  framework:
+    type: esp-idf # These advanced settings typically require the esp-idf framework
+    advanced:
+      minimum_chip_revision: "3.0"
+      sram1_as_iram: true
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "{$friendly_name} Fallback Hotspot"
+    password: !secret wifi_password
+
+mqtt:
+  id: my_mqtt
+  idf_send_async: true
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  on_message:
+    - topic: ${mqtt_flip_topic}
+      then:
+        - lambda: |-
+              bool flip_state = (x == "ON");
+              sensor_t * s = esp_camera_sensor_get();
+              if (s != nullptr) {
+                s->set_vflip(s, flip_state); // 1 turns vertical flip ON
+                id(flip).publish_state(flip_state);                
+              }
+
+
+              
+    - topic: ${mqtt_mirror_topic}
+      then:
+        - lambda: |-
+              bool mirror_state = (x == "ON");
+              sensor_t * s = esp_camera_sensor_get();
+              if( s != nullptr)
+              {
+                s->set_hmirror( s, mirror_state);
+                id(mirror).publish_state(mirror_state);               
+              }
+          
+logger:
+
+ota:
+  - platform: esphome
+captive_portal:
+
+# Example configuration entry
+i2c:
+  - id: camera_i2c
+    sda: GPIO26
+    scl: GPIO27
+
+psram:
+  mode: quad
+  speed: 40MHZ
+    
+esp32_camera:
+  id: ov2640
+  external_clock:
+    pin: GPIO0
+    frequency: 20MHz
+  i2c_id: camera_i2c
+  data_pins: [GPIO5, GPIO18, GPIO19, GPIO21, GPIO36, GPIO39, GPIO34, GPIO35]
+  vsync_pin: GPIO25
+  href_pin: GPIO23
+  pixel_clock_pin: GPIO22
+  power_down_pin: GPIO32
+  name: My Camera
+  resolution: 800x600
+  jpeg_quality: 60
+  max_framerate: 1fps
+  idle_framerate: 0.2fps
+  horizontal_mirror: false
+  vertical_flip: false
+ 
+  on_image:
+    then:
+      - logger.log: "got a Frame"  
+      - lambda: |-
+          if( id(publishing) == false)
+          {
+            id( publishing) = true;
+            uint8_t* payload_bytes = image.data;
+            size_t payload_size = image.length;
+            
+            // Use id(my_mqtt) to target your defined component instance
+            id(my_mqtt).publish(
+              "${mqtt_image_raw_topic}", 
+              std::string(reinterpret_cast<const char*>(payload_bytes), payload_size),
+              0, 
+              false);
+            ESP_LOGE( "ON_IMAGE", "Frame snt via MQTT");
+            id(publishing) = false;
+          }
+          
+output:
+  - platform: ledc
+    pin: GPIO4
+    id: gpio_led_light
+light:
+  - platform: binary
+    output: gpio_led_light
+    name: "ESP32 Cam Flash"
+switch:
+  - platform: template
+    name: "Stream Frames Toggle"
+    id: stream_toggle
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    
+  - platform: template
+    name: "MIrror"
+    id: mirror
+    turn_on_action:
+      - mqtt.publish:
+          topic: ${mqtt_mirror_topic}
+          payload: "ON"
+          retain: true
+    turn_off_action:
+      - mqtt.publish:
+          topic: ${mqtt_mirror_topic}
+          payload: "OFF"
+          retain: true
+
+  - platform: template
+    name: "Flip"
+    id: flip
+    turn_on_action:
+      - mqtt.publish:
+          topic: ${mqtt_flip_topic}
+          payload: "ON"
+          retain: true
+    turn_off_action:
+      - mqtt.publish:
+          topic: ${mqtt_flip_topic}
+          payload: "OFF"
+          retain: true
+

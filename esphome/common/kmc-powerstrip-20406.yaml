@@ -1,0 +1,69 @@
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp8266:
+  board: esp01_1m
+
+# Status LED mapping
+status_led:
+  pin:
+    number: GPIO1
+    inverted: true
+
+# Relay Configuration for the Outlets
+switch:
+  - platform: gpio
+    name: "${name} Outlet 1"
+    pin: GPIO15
+    id: outlet_1
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: gpio
+    name: "${name} Outlet 2"
+    pin: GPIO13
+    id: outlet_2
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: gpio
+    name: "${name} Outlet 3"
+    pin: GPIO14
+    id: outlet_3
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: gpio
+    name: "${name} Outlet 4"
+    pin: GPIO12
+    id: outlet_4
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: gpio
+    name: "${name} USB Ports"
+    pin: GPIO5
+    id: usb_ports
+    restore_mode: RESTORE_DEFAULT_OFF
+
+# Physical Button Multi-click Logic
+# Physical Button Configuration Fix
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO16
+      mode:
+        input: true
+        pullup: false
+      inverted: true
+    name: "Physical Button"
+    on_multi_click:
+      - timing:
+          - ON for at most 1s
+          - OFF for at most 1s
+        then:
+          - switch.toggle: outlet_1
+      - timing:
+          - ON for at most 1s
+          - OFF for at most 1s
+          - ON for at most 1s
+          - OFF for at most 1s
+        then:
+          - switch.toggle: outlet_2

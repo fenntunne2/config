@@ -1,0 +1,15 @@
+substitutions:
+  name: driveway_esp32cam
+  friendly_name: Driveway Camera
+
+packages:
+ # wifi_net: !include common/wifi.yaml
+  camera_hw: !include common/esp32cam-chambers.yaml
+
+logger:
+  level: VERBOSE
+  tx_buffer_size: 256
+
+esp32_camera:
+  vertical_flip: false
+  horizontal_mirror: false

@@ -1,0 +1,54 @@
+esphome:
+  name: clamshell_sensor
+  friendly_name: Clamshell Sensor
+
+esp8266:
+  board: esp01_1m
+
+# Disable serial logging so GPIO3 (RX) can read the reed switch safely
+logger:
+  baud_rate: 0
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  # Static IP skips DHCP negotiation and saves ~1 to 2 seconds per wake cycle
+  manual_ip:
+    static_ip: 192.168.1.79
+    gateway: 192.168.1.1
+    subnet: 255.255.255.0
+
+mqtt:
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  discovery: true # Automatically creates the entity in Home Assistant
+  # Empty birth/will messages prevent Home Assistant from marking the sensor "unavailable" when powered off
+  birth_message:
+  will_message:
+  on_connect:
+    # Wait briefly to ensure the initial state packet finishes transmitting
+    - delay: 200ms
+    # Signal the ATtiny85 to cut power immediately
+    - output.turn_on: attiny_done_pin
+
+output:
+  - platform: gpio
+    pin: GPIO2 # Must remain floating or HIGH at boot; connects to ATtiny feedback pin
+    id: attiny_done_pin
+
+binary_sensor:
+  - platform: gpio
+    name: "State"
+    id: door_state
+    device_class: door
+    # Keeps the last known state in the broker across Home Assistant reboots
+    retain: true
+    pin:
+      number: GPIO3 # RX pin on the ESP-01
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 10ms

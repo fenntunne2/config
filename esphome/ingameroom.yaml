@@ -1,0 +1,6 @@
+substitutions:
+  name: gameroom_ld2410
+  friendly_name: Presence
+
+packages:
+  presence_hw: !include common/ld2410c.yaml

@@ -1,0 +1,103 @@
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp8266:
+  board: esp01_1m
+  restore_from_flash: True
+
+sensor:
+  - platform: hlw8012
+    sel_pin: GPIO12
+    cf_pin: GPIO4
+    cf1_pin: GPIO5
+    update_interval: 30s
+    current:
+      name: "${name} Current"
+    voltage:
+      name: "${name} Voltage"
+      filters:
+        # Map from sensor -> measured value
+        - calibrate_linear:
+            - 0.0 -> 0.0
+            - 135.0 -> 122.0
+    power:
+      name: "${name} Power"
+
+  - platform: wifi_signal
+    name: "${name} WiFi signal"
+    update_interval: 60s
+
+  - platform: uptime
+    name: "${name} Uptime"
+
+text_sensor:
+  - platform: version
+    name: "${name} ESPHome Version"
+
+button:
+  - platform: restart
+    name: "${name} Restart" # optional device restart switch
+
+switch:
+  - platform: gpio
+    name: "${name} Outlet 3"
+    pin: GPIO14
+    id: outlet_3
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: gpio
+    name: "${name} Outlet 2"
+    pin: GPIO13
+    id: outlet_2
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: gpio
+    name: "${name} Outlet 1"
+    pin: GPIO15
+    id: outlet_1
+    restore_mode: RESTORE_DEFAULT_ON
+    
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO16
+      mode: INPUT
+      inverted: True # Normally off /Press on
+    name: "${name} button"
+    on_multi_click: # Button Behavior (Click Outlets On/Off)
+    - timing:
+        - ON for at most 1s
+        - OFF for at most 1s
+        - ON for at most 1s
+        - OFF for at most 1s
+        - ON for at least 1s
+        - OFF for at least 0.2s
+      then:
+        # Triple Click Toggle Outlet 3 On/Off
+        # (Two presses followed by a long press)
+        - logger.log: "Triple Click"
+        - switch.toggle: outlet_3
+    - timing:
+        - ON for at most 1s
+        - OFF for at most 1s
+        - ON for at least 1s
+        - OFF for at least 0.2s
+      then:
+        # Double Click Toggle Outlet 2 On/Off
+        # (One press followed by a long press)
+        - logger.log: "Double Click"
+        - switch.toggle: outlet_2
+    - timing:
+        - ON for at least 1s
+        - OFF for at least 0.2s
+      then:
+        # Single Click Toggle Outlet 1 On/Off
+        # (One long press)
+        - logger.log: "Single Click"
+        - switch.toggle: outlet_1
+  - platform: status
+    name: "${name} Status"
+
+status_led:
+  pin:
+    number: GPIO1
+    inverted: yes # yes for off/no for on
