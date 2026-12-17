@@ -28,3 +28,6 @@ custom_components/*
 !allsky/timelapse/1.jpg
 !allsky/timelapse/2.jpg
 !allsky/timelapse/3.jpg
+
+esphome/.esphome/
+esphome/secrets.yaml
